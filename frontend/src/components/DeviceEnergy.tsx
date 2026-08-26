@@ -120,7 +120,10 @@ const DeviceEnergy: React.FC<DeviceEnergyProps> = ({ refreshKey = 0, initialData
 
       {data?.sync?.status === 'reauth_required' && (
         <div className="device-energy-inline-error" role="status">
-          米家授权已过期，今日数据暂停同步，请在本机重新连接米家。
+          <span>米家授权已过期，设备数据已暂停更新。</span>
+          <form method="post" action="/api/xiaomi/history-probe/request-access" target="_blank">
+            <button type="submit">重新授权</button>
+          </form>
         </div>
       )}
 

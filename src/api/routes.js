@@ -20,7 +20,8 @@ const {
   signingSecret: xiaomiReauthSigningSecret,
   issueAccessToken: issueXiaomiReauthAccessToken,
   verifyAccessToken: verifyXiaomiReauthAccessToken,
-  publicBaseUrl: xiaomiReauthPublicBaseUrl
+  publicBaseUrl: xiaomiReauthPublicBaseUrl,
+  buildAccessUrl: buildXiaomiReauthAccessUrl
 } = require('../services/xiaomiReauthAccess');
 const { sendServerChan } = require('../utils/alerter');
 const {
@@ -1431,7 +1432,7 @@ let lastXiaomiReauthLinkSentAt = 0;
 function xiaomiReauthAccess(req, res, next) {
   const address = String(req.socket.remoteAddress || '');
   if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') return next();
-  const access = String(req.body?.access || req.query?.access || '');
+  const access = String(req.body?.access || req.params?.access || req.query?.access || '');
   if (verifyXiaomiReauthAccessToken(access, xiaomiReauthSigningSecret())) {
     req.xiaomiReauthAccess = access;
     return next();
@@ -1473,9 +1474,12 @@ router.post('/xiaomi/history-probe/request-access', asyncHandler(async (req, res
     return res.status(503).send(probePage('尚未配置', '<h1>网页重新授权尚未配置完整</h1><p>需要配置公开网址、签名密钥和 Server酱后才能使用。</p>'));
   }
   const access = issueXiaomiReauthAccessToken(secret, now);
-  const url = `${baseUrl}/api/xiaomi/history-probe?access=${encodeURIComponent(access)}`;
+  const url = buildXiaomiReauthAccessUrl(baseUrl, access);
+  if (!url) {
+    return res.status(503).send(probePage('网址配置错误', '<h1>公开网址无法生成授权链接</h1><p>请检查 Railway 中的 PUBLIC_BASE_URL 配置。</p>'));
+  }
   lastXiaomiReauthLinkSentAt = now;
-  const sent = await sendServerChan('米家安全授权链接', `请在 2 小时内打开下面的链接重新连接米家；打开并提交登录后，请在 15 分钟内完成验证码：\n\n[打开米家授权页面](${url})\n\n如果不是你本人操作，请忽略此消息。`);
+  const sent = await sendServerChan('米家安全授权链接', `请在 2 小时内打开下面的链接重新连接米家；打开并提交登录后，请在 15 分钟内完成验证码：\n\n[打开米家授权页面](${url})\n\n如果按钮无法打开，请复制下面的完整地址到浏览器：\n\n${url}\n\n如果不是你本人操作，请忽略此消息。`);
   if (!sent) {
     lastXiaomiReauthLinkSentAt = 0;
     return res.status(502).send(probePage('发送失败', '<h1>安全链接发送失败</h1><p>请稍后重试，或检查 Server酱配置。</p>'));
@@ -1484,6 +1488,10 @@ router.post('/xiaomi/history-probe/request-access', asyncHandler(async (req, res
 }));
 
 router.get('/xiaomi/history-probe', xiaomiReauthAccess, (req, res) => {
+  res.set('Cache-Control', 'no-store').send(historyProbeForm('', req.xiaomiReauthAccess || ''));
+});
+
+router.get('/xiaomi/history-probe/access/:access', xiaomiReauthAccess, (req, res) => {
   res.set('Cache-Control', 'no-store').send(historyProbeForm('', req.xiaomiReauthAccess || ''));
 });
 

@@ -8,7 +8,8 @@ const { sendServerChan } = require('../utils/alerter');
 const {
   signingSecret: xiaomiReauthSigningSecret,
   issueAccessToken: issueXiaomiReauthAccessToken,
-  publicBaseUrl: xiaomiReauthPublicBaseUrl
+  publicBaseUrl: xiaomiReauthPublicBaseUrl,
+  buildAccessUrl: buildXiaomiReauthAccessUrl
 } = require('./xiaomiReauthAccess');
 
 const DEVICE_IDS = {
@@ -33,7 +34,8 @@ class XiaomiEnergySync {
       const auth = await xiaomiCloudAuthStore.load();
       if (!auth) return [];
       const credentialStatus = await xiaomiCloudAuthStore.status();
-      const days = forceDays || (credentialStatus?.backfill_completed_at ? 32 : 370);
+      // 日统计会覆盖写入；完成历史回填后只重读最近几天，避免每 15 分钟重复拉取整月数据。
+      const days = forceDays || (credentialStatus?.backfill_completed_at ? 4 : 370);
       const session = LegacySession.fromAuth(auth);
       const result = await session.readEnergy({ days });
       const operations = [];
@@ -80,10 +82,10 @@ class XiaomiEnergySync {
           const baseUrl = xiaomiReauthPublicBaseUrl();
           const secret = xiaomiReauthSigningSecret();
           const reauthUrl = baseUrl && secret
-            ? `${baseUrl}/api/xiaomi/history-probe?access=${encodeURIComponent(issueXiaomiReauthAccessToken(secret))}`
+            ? buildXiaomiReauthAccessUrl(baseUrl, issueXiaomiReauthAccessToken(secret))
             : null;
           const action = reauthUrl
-            ? `请在 2 小时内通过下面的安全链接重新连接；开始登录后，请在 15 分钟内完成验证码：\n\n[打开米家授权页面](${reauthUrl})`
+            ? `请在 2 小时内通过下面的安全链接重新连接；开始登录后，请在 15 分钟内完成验证码：\n\n[打开米家授权页面](${reauthUrl})\n\n如果按钮无法打开，请复制下面的完整地址到浏览器：\n\n${reauthUrl}`
             : '请在运行本项目的电脑上打开 /api/xiaomi/history-probe，重新连接米家账号。';
           sendServerChan(
             '米家授权已过期',

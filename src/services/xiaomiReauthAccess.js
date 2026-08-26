@@ -35,9 +35,30 @@ function verifyAccessToken(token, secret, now = Date.now()) {
 
 function publicBaseUrl(env = process.env) {
   const configured = env.PUBLIC_BASE_URL || env.RAILWAY_STATIC_URL;
-  if (configured) return String(configured).replace(/\/+$/, '');
-  if (env.RAILWAY_PUBLIC_DOMAIN) return `https://${String(env.RAILWAY_PUBLIC_DOMAIN).replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
+  if (configured) {
+    const value = String(configured).trim();
+    if (!value) return null;
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+      return url.origin;
+    } catch (_) {
+      return null;
+    }
+  }
+  if (env.RAILWAY_PUBLIC_DOMAIN) {
+    const domain = String(env.RAILWAY_PUBLIC_DOMAIN).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    return domain ? `https://${domain}` : null;
+  }
   return null;
+}
+
+function buildAccessUrl(baseUrl, accessToken) {
+  if (!baseUrl || !accessToken) return null;
+  try {
+    return new URL(`/api/xiaomi/history-probe/access/${encodeURIComponent(accessToken)}`, `${baseUrl}/`).toString();
+  } catch (_) {
+    return null;
+  }
 }
 
 module.exports = {
@@ -45,5 +66,6 @@ module.exports = {
   signingSecret,
   issueAccessToken,
   verifyAccessToken,
-  publicBaseUrl
+  publicBaseUrl,
+  buildAccessUrl
 };

@@ -5250,6 +5250,15 @@ html[data-theme="dark"] .recharge-error {
   cursor: pointer;
 }
 
+.device-energy-inline-error form {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.device-energy-inline-error span {
+  min-width: 0;
+}
+
 .device-energy-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -4,7 +4,8 @@ const {
   ACCESS_TTL_MS,
   issueAccessToken,
   verifyAccessToken,
-  publicBaseUrl
+  publicBaseUrl,
+  buildAccessUrl
 } = require('./xiaomiReauthAccess');
 
 test('issues a tamper-resistant short-lived Xiaomi reauth token', () => {
@@ -18,6 +19,17 @@ test('issues a tamper-resistant short-lived Xiaomi reauth token', () => {
 
 test('uses only configured deployment origins for reauth links', () => {
   assert.equal(publicBaseUrl({ PUBLIC_BASE_URL: 'https://power.example.com/' }), 'https://power.example.com');
+  assert.equal(publicBaseUrl({ PUBLIC_BASE_URL: 'power.example.com/path' }), 'https://power.example.com');
   assert.equal(publicBaseUrl({ RAILWAY_PUBLIC_DOMAIN: 'power.up.railway.app' }), 'https://power.up.railway.app');
+  assert.equal(publicBaseUrl({ PUBLIC_BASE_URL: 'not a valid host' }), null);
   assert.equal(publicBaseUrl({}), null);
+});
+
+test('builds a notification-safe path URL for Xiaomi reauth', () => {
+  const token = '1234.nonce.signature';
+  assert.equal(
+    buildAccessUrl('https://power.example.com', token),
+    'https://power.example.com/api/xiaomi/history-probe/access/1234.nonce.signature'
+  );
+  assert.equal(buildAccessUrl(null, token), null);
 });
