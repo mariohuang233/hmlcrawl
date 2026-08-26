@@ -36,6 +36,17 @@ test('signed nonce follows SHA-256 over decoded security and nonce', () => {
   assert.equal(_test.signedNonce(security, nonce), expected);
 });
 
+test('normalizes current Xiaomi phone and email verification pages to identity list', () => {
+  for (const page of ['authStart', 'verifyPhone', 'verifyEmail']) {
+    assert.equal(
+      _test.identityListUrl(`https://account.xiaomi.com/fe/service/identity/${page}?sid=xiaomiio&context=abc`),
+      'https://account.xiaomi.com/identity/list?sid=xiaomiio&context=abc'
+    );
+  }
+  assert.equal(_test.identityListUrl('https://example.com/fe/service/identity/verifyPhone?context=abc'), null);
+  assert.equal(_test.identityListUrl('https://account.xiaomi.com/fe/service/account/home'), null);
+});
+
 test('recognizes an expired Xiaomi service token hidden behind HTTP 426', async () => {
   const session = LegacySession.fromAuth({
     deviceId: 'device-id',

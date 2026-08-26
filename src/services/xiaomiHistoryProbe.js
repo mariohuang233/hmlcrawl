@@ -54,6 +54,23 @@ function decodeXiaomiJson(text) {
   return JSON.parse(String(text).replace(/^&&&START&&&/, ''));
 }
 
+function identityListUrl(verificationUrl) {
+  let url;
+  try {
+    url = new URL(verificationUrl, ACCOUNT_BASE);
+  } catch (_) {
+    return null;
+  }
+  const supportedPaths = new Set([
+    '/fe/service/identity/authStart',
+    '/fe/service/identity/verifyPhone',
+    '/fe/service/identity/verifyEmail'
+  ]);
+  if (url.origin !== ACCOUNT_BASE || !supportedPaths.has(url.pathname.replace(/\/+$/, ''))) return null;
+  url.pathname = '/identity/list';
+  return url.toString();
+}
+
 function rc4(key, input) {
   const state = Array.from({ length: 256 }, (_, index) => index);
   let j = 0;
@@ -266,8 +283,8 @@ class LegacySession {
 
   async loginWithTicket(ticket) {
     if (!this.verificationUrl) throw new ProbeError('验证状态已丢失，请重新开始');
-    const identityUrl = this.verificationUrl.replace('fe/service/identity/authStart', 'identity/list');
-    if (identityUrl === this.verificationUrl) throw new ProbeError('小米返回了无法识别的验证地址');
+    const identityUrl = identityListUrl(this.verificationUrl);
+    if (!identityUrl) throw new ProbeError('小米返回了暂不支持的验证页面，请重新开始');
     const { data: identity } = await this.accountJson(identityUrl, { method: 'GET' });
     const identitySession = this.cookies.get('identity_session');
     if (!identitySession) throw new ProbeError('没有取得小米验证会话，请重新开始');
@@ -566,5 +583,6 @@ module.exports._test = {
   parseStoredValue,
   parseStatisticsValue,
   beijingTodayStartSeconds,
-  decodeRc4Response
+  decodeRc4Response,
+  identityListUrl
 };
