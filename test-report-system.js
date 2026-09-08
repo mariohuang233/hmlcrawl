@@ -78,6 +78,17 @@ test('period validation rejects missing and stale data', () => {
       remainingKwh: 10,
       latestCollectedAt: new Date('2026-07-29T15:50:00.000Z')
     }).valid, true);
+
+    const gap = validatePeriodSummary({
+      end,
+      dataPoints: 100,
+      remainingKwh: 10,
+      latestCollectedAt: new Date('2026-07-29T15:50:00.000Z'),
+      gapCount: 1,
+      uncertainKwh: 5.4
+    });
+    assert.equal(gap.valid, false);
+    assert.match(gap.reason, /5.4 度无法可靠分配/);
   } finally {
     if (originalMin === undefined) delete process.env.REPORT_MIN_DATA_POINTS;
     else process.env.REPORT_MIN_DATA_POINTS = originalMin;

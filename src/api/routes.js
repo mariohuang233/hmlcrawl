@@ -13,6 +13,7 @@ const dataEvents = require('../services/dataEvents');
 const electricityAssistant = require('../services/electricityAssistant');
 const { loadDashboardSnapshot } = require('../services/dashboardSnapshot');
 const DeviceEnergyReading = require('../models/DeviceEnergyReading');
+const CrawlerHeartbeat = require('../models/CrawlerHeartbeat');
 const xiaomiHistoryProbe = require('../services/xiaomiHistoryProbe');
 const xiaomiEnergySync = require('../services/xiaomiEnergySync');
 const xiaomiCloudAuthStore = require('../services/xiaomiCloudAuthStore');
@@ -718,8 +719,8 @@ router.get('/overview', cacheMiddleware('overview', 60000), asyncHandler(async (
     const dataStartDate = earliestData ? earliestData.collected_at : null;
     
     // 判断数据是否完整
-    const weekDataComplete = dataStartDate ? dataStartDate <= weekStart : false;
-    const monthDataComplete = dataStartDate ? dataStartDate <= monthStart : false;
+    const weekDataComplete = dataStartDate ? dataStartDate <= weekStart && Number(weekStats.gapCount || 0) === 0 : false;
+    const monthDataComplete = dataStartDate ? dataStartDate <= monthStart && Number(monthStats.gapCount || 0) === 0 : false;
 
     // 计算本月预计费用（智能预测）
     const monthPrediction = calculateMonthCostPrediction(monthStats, now, monthStart);
@@ -765,6 +766,12 @@ router.get('/overview', cacheMiddleware('overview', 60000), asyncHandler(async (
       predicted_depletion: prediction,
       data_coverage: {
         earliest_data: dataStartDate,
+        today_data_complete: dataAgeMinutes !== null && dataAgeMinutes <= 30 && Number(todayStats.gapCount || 0) === 0,
+        data_stale: dataAgeMinutes === null || dataAgeMinutes > 30,
+        gap_count: Number(todayStats.gapCount || 0),
+        uncertain_kwh: Number(todayStats.uncertainKwh || 0),
+        period_gap_count: Number(monthStats.gapCount || 0),
+        period_uncertain_kwh: Number(monthStats.uncertainKwh || 0),
         week_data_complete: weekDataComplete,
         month_data_complete: monthDataComplete,
         week_actual_start: dataStartDate && dataStartDate > weekStart ? dataStartDate : weekStart,
@@ -882,6 +889,7 @@ router.get('/trend/30d', cacheMiddleware('30d', 300000), asyncHandler(async (req
       getDeviceDailyMap(startDate, todayEnd)
     ]);
     const dailyUsage = Object.fromEntries(dailyBuckets.map(item => [item.key, Number(item.used_kwh || 0)]));
+    const dailyQuality = Object.fromEntries(dailyBuckets.map(item => [item.key, item]));
     
     // 获取所有日期
     const dateSet = new Set();
@@ -907,6 +915,9 @@ router.get('/trend/30d', cacheMiddleware('30d', 300000), asyncHandler(async (req
       result.push({
         date: dateStr,
         used_kwh: usage,
+        complete: dailyQuality[dateStr]?.complete !== false && Number(dailyQuality[dateStr]?.interval_count || 0) >= 115,
+        uncertain_kwh: Number(dailyQuality[dateStr]?.uncertain_kwh || 0),
+        gap_count: Number(dailyQuality[dateStr]?.gap_count || 0),
         prev_day_used_kwh: Math.round(prevUsage * 100) / 100,
         vs_prev_day: prevDateStr ? calculatePercentageChange(usage, prevUsage) : null
       });
@@ -1177,6 +1188,7 @@ router.post('/crawler/mode', async (req, res) => {
 router.get('/crawler/status', async (req, res) => {
   try {
     const stats = crawler.getStats();
+    const mobileHeartbeat = await CrawlerHeartbeat.findOne({}).sort({ last_heartbeat_at: -1 }).lean();
     const IS_RAILWAY = !!process.env.RAILWAY_SERVICE_NAME;
     const IS_ZEABUR = !!process.env.ZEABUR_SERVICE_NAME;
     const IS_RENDER = !!process.env.RENDER;
@@ -1185,6 +1197,15 @@ router.get('/crawler/status', async (req, res) => {
     res.json({
       success: true,
       stats,
+      mobile_heartbeat: mobileHeartbeat ? {
+        source: mobileHeartbeat.source,
+        status: mobileHeartbeat.status,
+        detail: mobileHeartbeat.detail || null,
+        version: mobileHeartbeat.version || null,
+        last_heartbeat_at: mobileHeartbeat.last_heartbeat_at,
+        last_success_at: mobileHeartbeat.last_success_at || null,
+        age_minutes: Math.max(0, Math.round((Date.now() - new Date(mobileHeartbeat.last_heartbeat_at).getTime()) / 60000))
+      } : null,
       environment: IS_RENDER || IS_RAILWAY || IS_ZEABUR || IS_VERCEL ? 'cloud' : 'local',
       platform,
       uptime: process.uptime(),
@@ -1231,7 +1252,9 @@ router.get('/device-energy/summary', cacheMiddleware('device_energy_summary', 12
         entity_id: displayLatest?.entity_id || null,
         today_kwh: today.usageKwh,
         month_kwh: month.usageKwh,
-        updated_at: displayLatest?.updatedAt || displayLatest?.collected_at || null,
+        updated_at: today.complete
+          ? (displayLatest?.updatedAt || displayLatest?.collected_at || null)
+          : (displayLatest?.collected_at || null),
         coverage: {
           today_complete: today.complete,
           month_complete: month.complete
@@ -1334,12 +1357,22 @@ function usageStatsFromHourlyBuckets(buckets, startDate, endDate) {
   const startMs = startDate.getTime();
   const endMs = endDate.getTime();
   let totalUsage = 0;
+  let gapCount = 0;
+  let uncertainKwh = 0;
   for (const bucket of buckets) {
     const hour = String(Number(bucket.hour || 0)).padStart(2, '0');
     const bucketMs = Date.parse(`${bucket.key}T${hour}:00:00+08:00`);
-    if (bucketMs >= startMs && bucketMs <= endMs) totalUsage += Number(bucket.used_kwh || 0);
+    if (bucketMs >= startMs && bucketMs <= endMs) {
+      totalUsage += Number(bucket.used_kwh || 0);
+      gapCount += Number(bucket.gap_count || 0);
+      uncertainKwh += Number(bucket.uncertain_kwh || 0);
+    }
   }
-  return { totalUsage: Math.round(totalUsage * 100) / 100 };
+  return {
+    totalUsage: Math.round(totalUsage * 100) / 100,
+    gapCount,
+    uncertainKwh: Math.round(uncertainKwh * 100) / 100
+  };
 }
 
 function rateFromHourlyBuckets(buckets, startDate, endDate, hourFilter = null) {
@@ -1364,13 +1397,17 @@ function rateFromHourlyBuckets(buckets, startDate, endDate, hourFilter = null) {
 }
 
 function calculatePredictionFromHourlyBuckets(latestUsage, buckets, currentTime) {
-  if (!latestUsage || buckets.length === 0) {
+  const dataAgeMinutes = latestUsage
+    ? (currentTime.getTime() - new Date(latestUsage.collected_at).getTime()) / 60000
+    : Infinity;
+  const hasGap = buckets.some(bucket => Number(bucket.gap_count || 0) > 0);
+  if (!latestUsage || buckets.length === 0 || dataAgeMinutes > 30 || hasGap) {
     return {
       predicted_time: null,
       hours_remaining: null,
       consumption_rate: null,
       status: 'insufficient_data',
-      message: '数据不足，无法预测',
+      message: dataAgeMinutes > 30 ? '采集数据已过期，预测已暂停' : hasGap ? '采集存在断档，预测已暂停' : '数据不足，无法预测',
       data_points: buckets.length
     };
   }
@@ -1595,6 +1632,31 @@ function apiAuth(req, res, next) {
   }
   next();
 }
+
+router.post('/crawler/heartbeat', apiAuth, asyncHandler(async (req, res) => {
+  const source = String(req.body?.source || '').trim();
+  const status = String(req.body?.status || '').trim();
+  const allowedStatuses = new Set(['starting', 'ok', 'alive', 'fetch_failed', 'upload_failed']);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(source) || !allowedStatuses.has(status)) {
+    return res.status(400).json({ success: false, error: '无效的移动端心跳数据' });
+  }
+  const now = new Date();
+  const lastSuccessAt = req.body?.last_success_at ? new Date(req.body.last_success_at) : null;
+  const update = {
+    source,
+    status,
+    detail: String(req.body?.detail || '').slice(0, 300),
+    version: String(req.body?.version || '').slice(0, 32),
+    last_heartbeat_at: now
+  };
+  if (lastSuccessAt && Number.isFinite(lastSuccessAt.getTime()) && lastSuccessAt <= now) {
+    update.last_success_at = lastSuccessAt;
+  }
+  await CrawlerHeartbeat.findOneAndUpdate(
+    { source }, { $set: update }, { upsert: true, setDefaultsOnInsert: true }
+  );
+  return res.json({ success: true, server_time: now.toISOString() });
+}));
 
 // 设备遥测入口不允许在未配置 Token 时降级为匿名写入。
 function requiredApiAuth(req, res, next) {

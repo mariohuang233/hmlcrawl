@@ -1,4 +1,5 @@
 const Usage = require('../models/Usage');
+const { classifyUsageInterval, expectedIntervalMinutes } = require('../utils/usageQuality');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -127,34 +128,38 @@ async function calculatePeriodSummary(meterId, range) {
   let rechargeCount = 0;
   let rechargeKwh = 0;
   const rechargeTimes = [];
+  let gapCount = 0;
+  let uncertainKwh = 0;
+  let maxGapMinutes = 0;
 
   for (let index = 1; index < sequence.length; index++) {
     const previous = sequence[index - 1];
     const current = sequence[index];
     if (current.collected_at < range.start || current.collected_at > range.end) continue;
 
-    const difference = previous.remaining_kwh - current.remaining_kwh;
-    if (difference >= 0) {
-      totalUsage += difference;
+    const interval = classifyUsageInterval(previous, current);
+    if (Number.isFinite(interval.gapMinutes)) maxGapMinutes = Math.max(maxGapMinutes, interval.gapMinutes);
+    if (interval.valid) {
+      totalUsage += interval.usageKwh;
       validPoints++;
       const dateKey = formatDateKey(current.collected_at);
-      dailyMap.set(dateKey, (dailyMap.get(dateKey) || 0) + difference);
+      dailyMap.set(dateKey, (dailyMap.get(dateKey) || 0) + interval.usageKwh);
       const hour = toBeijingParts(current.collected_at).hour;
-      hourlyUsage[hour].kwh += difference;
+      hourlyUsage[hour].kwh += interval.usageKwh;
       hourlyUsage[hour].count++;
-    } else if (Math.abs(difference) > 0.1) {
+    } else if (interval.reason === 'gap') {
+      gapCount++;
+      uncertainKwh += Number(interval.uncertainKwh || 0);
+    } else if (interval.reason === 'recharge' && Number(interval.rechargeKwh || 0) > 0.1) {
       rechargeCount++;
-      rechargeKwh += Math.abs(difference);
+      rechargeKwh += interval.rechargeKwh;
       rechargeTimes.push(current.collected_at);
     }
   }
 
-  const expectedIntervalMinutes = positiveNumber(
-    process.env.REPORT_EXPECTED_INTERVAL_MINUTES,
-    10
-  );
+  const expectedMinutes = expectedIntervalMinutes();
   const periodMinutes = (range.end.getTime() - range.start.getTime() + 1) / 60000;
-  const expectedPoints = Math.max(1, Math.floor(periodMinutes / expectedIntervalMinutes));
+  const expectedPoints = Math.max(1, Math.floor(periodMinutes / expectedMinutes));
   const coveragePercent = Math.min(100, Math.round(readings.length / expectedPoints * 100));
   const dailyUsage = [...dailyMap.entries()]
     .map(([date, usageKwh]) => ({
@@ -176,6 +181,9 @@ async function calculatePeriodSummary(meterId, range) {
     rechargeCount,
     rechargeKwh: Math.round(rechargeKwh * 100) / 100,
     rechargeTimes,
+    gapCount,
+    uncertainKwh: Math.round(uncertainKwh * 100) / 100,
+    maxGapMinutes: Math.round(maxGapMinutes),
     remainingKwh: readings.length > 0
       ? readings[readings.length - 1].remaining_kwh
       : null,
@@ -197,6 +205,12 @@ function validatePeriodSummary(summary) {
     return {
       valid: false,
       reason: `有效采样不足：仅 ${summary.dataPoints} 条，至少需要 ${minDataPoints} 条`
+    };
+  }
+  if (Number(summary.gapCount || 0) > 0) {
+    return {
+      valid: false,
+      reason: `统计区间存在 ${summary.gapCount} 处长时间断档，约 ${summary.uncertainKwh || 0} 度无法可靠分配`
     };
   }
 

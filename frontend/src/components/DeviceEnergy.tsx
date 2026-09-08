@@ -127,6 +127,13 @@ const DeviceEnergy: React.FC<DeviceEnergyProps> = ({ refreshKey = 0, initialData
         </div>
       )}
 
+      {data?.sync?.status === 'error' && (
+        <div className="device-energy-inline-error" role="status">
+          <span>{data.sync.message || '米家本次同步不完整，正在自动重试；缺失设备不会按 0 计算。'}</span>
+          <button type="button" onClick={() => void load()}>刷新状态</button>
+        </div>
+      )}
+
       {loading ? (
         <div className="device-energy-grid" aria-label="设备用电加载中">
           {[0, 1, 2].map(item => <div className="device-energy-skeleton skeleton" key={item}></div>)}

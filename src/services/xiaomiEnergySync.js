@@ -17,6 +17,14 @@ const DEVICE_IDS = {
   'cuco.plug.v3': { id: 'water_heater', name: '热水器' }
 };
 
+function missingTodayModels(result) {
+  const readings = new Map((result?.readings || []).map(reading => [reading.model, reading]));
+  return Object.keys(DEVICE_IDS).filter(model => {
+    const reading = readings.get(model);
+    return !reading || !(reading.candidates || []).some(candidate => candidate.isToday && Number.isFinite(candidate.kwh));
+  });
+}
+
 class XiaomiEnergySync {
   constructor() {
     this.task = null;
@@ -30,14 +38,22 @@ class XiaomiEnergySync {
   async sync({ forceDays } = {}) {
     if (this.running) return [];
     this.running = true;
+    let session = null;
     try {
       const auth = await xiaomiCloudAuthStore.load();
       if (!auth) return [];
       const credentialStatus = await xiaomiCloudAuthStore.status();
       // 日统计会覆盖写入；完成历史回填后只重读最近几天，避免每 15 分钟重复拉取整月数据。
       const days = forceDays || (credentialStatus?.backfill_completed_at ? 4 : 370);
-      const session = LegacySession.fromAuth(auth);
-      const result = await session.readEnergy({ days });
+      session = LegacySession.fromAuth(auth);
+      let result = await session.readEnergy({ days });
+      let missingToday = missingTodayModels(result);
+      if (missingToday.length) {
+        logger.warn(`米家本次缺少今日设备数据，准备重试：${missingToday.join(', ')}`);
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        result = await session.readEnergy({ days });
+        missingToday = missingTodayModels(result);
+      }
       const operations = [];
       for (const reading of result.readings) {
         const identity = DEVICE_IDS[reading.model];
@@ -70,8 +86,10 @@ class XiaomiEnergySync {
         await DeviceEnergyReading.bulkWrite(operations, { ordered: false });
         dataEvents.emit('device-energy:stored', { source: 'xiaomi-cloud', count: operations.length });
       }
+      if (missingToday.length) {
+        throw new Error(`米家同步结果不完整，缺少今日数据：${missingToday.join(', ')}`);
+      }
       await xiaomiCloudAuthStore.updateStatus({ success: true, backfill: days >= 370 });
-      session.destroy();
       logger.info(`米家设备用电同步完成：写入或更新 ${operations.length} 条日统计${days >= 370 ? '，已完成近 12 个月回填' : ''}`);
       return result.readings;
     } catch (error) {
@@ -97,6 +115,7 @@ class XiaomiEnergySync {
       }
       throw error;
     } finally {
+      session?.destroy();
       this.running = false;
     }
   }
@@ -119,3 +138,4 @@ class XiaomiEnergySync {
 
 module.exports = new XiaomiEnergySync();
 module.exports.XiaomiEnergySync = XiaomiEnergySync;
+module.exports.missingTodayModels = missingTodayModels;

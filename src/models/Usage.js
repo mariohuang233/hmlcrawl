@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { maxTrustedGapMinutes } = require('../utils/usageQuality');
 
 const usageSchema = new mongoose.Schema({
   meter_id: {
@@ -65,6 +66,7 @@ usageSchema.statics.getUsageInRange = function(meterId, startDate, endDate) {
 
 // 在 MongoDB 内完成相邻读数差值和时间分桶，避免把数万条原始记录传回 Railway。
 usageSchema.statics.getUsageBuckets = function(meterId, startDate, endDate, granularity = 'day') {
+  const maxGapMs = maxTrustedGapMinutes() * 60 * 1000;
   const dateFormat = granularity === 'month' ? '%Y-%m' : '%Y-%m-%d';
   const groupId = granularity === 'hour'
     ? {
@@ -98,20 +100,30 @@ usageSchema.statics.getUsageBuckets = function(meterId, startDate, endDate, gran
         gapMs: { $subtract: ['$collected_at', '$previousCollectedAt'] }
       }
     },
+    { $match: { previousRemainingKwh: { $ne: null }, usedKwh: { $gte: 0 }, gapMs: { $gte: 0 } } },
     {
-      $match: {
-        previousRemainingKwh: { $ne: null },
-        usedKwh: { $gte: 0 },
-        gapMs: { $gte: 0, $lte: 36 * 60 * 60 * 1000 }
+      $group: {
+        _id: groupId,
+        used_kwh: { $sum: { $cond: [{ $lte: ['$gapMs', maxGapMs] }, '$usedKwh', 0] } },
+        uncertain_kwh: { $sum: { $cond: [{ $gt: ['$gapMs', maxGapMs] }, '$usedKwh', 0] } },
+        gap_count: { $sum: { $cond: [{ $gt: ['$gapMs', maxGapMs] }, 1, 0] } },
+        interval_count: { $sum: 1 },
+        valid_interval_count: { $sum: { $cond: [{ $lte: ['$gapMs', maxGapMs] }, 1, 0] } },
+        max_gap_minutes: { $max: { $divide: ['$gapMs', 60000] } }
       }
     },
-    { $group: { _id: groupId, used_kwh: { $sum: '$usedKwh' } } },
     {
       $project: {
         _id: 0,
         key: '$_id.key',
         ...(granularity === 'hour' ? { hour: '$_id.hour' } : {}),
-        used_kwh: { $round: ['$used_kwh', 3] }
+        used_kwh: { $round: ['$used_kwh', 3] },
+        uncertain_kwh: { $round: ['$uncertain_kwh', 3] },
+        gap_count: 1,
+        interval_count: 1,
+        valid_interval_count: 1,
+        max_gap_minutes: { $round: ['$max_gap_minutes', 1] },
+        complete: { $eq: ['$gap_count', 0] }
       }
     },
     { $sort: granularity === 'hour' ? { key: 1, hour: 1 } : { key: 1 } }

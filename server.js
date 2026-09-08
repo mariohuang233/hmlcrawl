@@ -13,6 +13,7 @@ const apiRoutes = require('./src/api/routes');
 const dailyReport = require('./src/services/dailyReport');
 const summaryReport = require('./src/services/summaryReport');
 const xiaomiEnergySync = require('./src/services/xiaomiEnergySync');
+const dataFreshnessMonitor = require('./src/services/dataFreshnessMonitor');
 // 云端环境检测
 const IS_RAILWAY = !!process.env.RAILWAY_SERVICE_NAME || !!process.env.RAILWAY_STATIC_URL;
 const IS_ZEABUR = !!process.env.ZEABUR_SERVICE_NAME || !!process.env.ZEABUR_DOMAIN;
@@ -169,6 +170,7 @@ mongoose.connect(MONGO_URI, mongooseOptions)
   dailyReport.start();
   summaryReport.start();
   xiaomiEnergySync.start();
+  dataFreshnessMonitor.start();
   logger.info('日报、周报、月报通知服务已启动');
 
   if (IS_CLOUD && ENABLE_CRAWLER) {
@@ -209,6 +211,7 @@ const gracefulShutdown = (signal) => {
   dailyReport.stop();
   summaryReport.stop();
   xiaomiEnergySync.stop();
+  dataFreshnessMonitor.stop();
   
   server.close(async () => {
     logger.info('HTTP服务器已关闭');

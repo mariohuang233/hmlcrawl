@@ -132,5 +132,33 @@ class CacheReplayTests(unittest.TestCase):
         self.assertFalse(cache_file.exists())
 
 
+class HeartbeatTests(unittest.TestCase):
+    def setUp(self):
+        self.original_log = mobile_crawler.log
+        self.original_success = mobile_crawler.last_successful_crawl_at
+        mobile_crawler.log = lambda _message: None
+        mobile_crawler.last_successful_crawl_at = "2026-09-08T11:43:56Z"
+
+    def tearDown(self):
+        mobile_crawler.log = self.original_log
+        mobile_crawler.last_successful_crawl_at = self.original_success
+
+    def test_reports_process_health_without_exposing_credentials(self):
+        captured = {}
+
+        def opener(request, **kwargs):
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            captured["context"] = kwargs["context"]
+            return FakeResponse()
+
+        sent = mobile_crawler.report_heartbeat("iphone", "fetch_failed", "timeout", opener=opener)
+
+        self.assertTrue(sent)
+        self.assertEqual(captured["payload"]["source"], "iphone")
+        self.assertEqual(captured["payload"]["status"], "fetch_failed")
+        self.assertEqual(captured["payload"]["last_success_at"], "2026-09-08T11:43:56Z")
+        self.assertEqual(captured["context"].verify_mode, ssl.CERT_REQUIRED)
+
+
 if __name__ == "__main__":
     unittest.main()

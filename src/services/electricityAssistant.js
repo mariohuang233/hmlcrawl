@@ -1,5 +1,6 @@
 const Usage = require('../models/Usage');
 const { getDeviceDailyMap, withOther } = require('./deviceEnergyAnalytics');
+const { classifyUsageInterval, expectedIntervalMinutes } = require('../utils/usageQuality');
 const {
   formatBeijingTime,
   getBeijingHour,
@@ -70,7 +71,9 @@ function statsFromHourlyBuckets(buckets, startDate, endDate) {
   return {
     totalUsage: round(selected.reduce((sum, bucket) => sum + Number(bucket.used_kwh || 0), 0)),
     dataPoints: selected.length,
-    validPoints: selected.filter(bucket => Number(bucket.used_kwh || 0) > 0).length
+    validPoints: selected.reduce((sum, bucket) => sum + Number(bucket.valid_interval_count || 0), 0),
+    gapCount: selected.reduce((sum, bucket) => sum + Number(bucket.gap_count || 0), 0),
+    uncertainKwh: round(selected.reduce((sum, bucket) => sum + Number(bucket.uncertain_kwh || 0), 0))
   };
 }
 
@@ -81,12 +84,29 @@ function hourlySeriesForDate(buckets, key) {
 
 function dailyUsageFromHourlyBuckets(buckets, todayStart, daysCount = 8) {
   const totals = new Map();
-  for (const bucket of buckets) totals.set(bucket.key, (totals.get(bucket.key) || 0) + Number(bucket.used_kwh || 0));
+  const quality = new Map();
+  for (const bucket of buckets) {
+    totals.set(bucket.key, (totals.get(bucket.key) || 0) + Number(bucket.used_kwh || 0));
+    const current = quality.get(bucket.key) || { validIntervals: 0, gapCount: 0, uncertainKwh: 0 };
+    current.validIntervals += Number(bucket.valid_interval_count || 0);
+    current.gapCount += Number(bucket.gap_count || 0);
+    current.uncertainKwh += Number(bucket.uncertain_kwh || 0);
+    quality.set(bucket.key, current);
+  }
+  const expectedDailyIntervals = Math.floor((24 * 60) / expectedIntervalMinutes());
   return Array.from({ length: daysCount }, (_, index) => {
     const date = new Date(todayStart.getTime() - (daysCount - 1 - index) * DAY_MS);
     const beijingDate = new Date(date.getTime() + 8 * 60 * 60 * 1000);
     const key = beijingDate.toISOString().slice(0, 10);
-    return { date: key, usageKwh: round(totals.get(key)), dayOfWeek: beijingDate.getUTCDay() };
+    const dayQuality = quality.get(key) || { validIntervals: 0, gapCount: 0, uncertainKwh: 0 };
+    return {
+      date: key,
+      usageKwh: round(totals.get(key)),
+      dayOfWeek: beijingDate.getUTCDay(),
+      complete: dayQuality.gapCount === 0 && dayQuality.validIntervals >= expectedDailyIntervals * 0.8,
+      gapCount: dayQuality.gapCount,
+      uncertainKwh: round(dayQuality.uncertainKwh)
+    };
   });
 }
 
@@ -98,11 +118,11 @@ function dashboardDetails(last24Records, hourlyBuckets, deviceDaily, todayStart,
   for (let index = 1; index < selectedLast24Records.length; index += 1) {
     const previous = selectedLast24Records[index - 1];
     const current = selectedLast24Records[index];
-    const used = Number(previous.remaining_kwh) - Number(current.remaining_kwh);
-    if (used < 0) continue;
+    const interval = classifyUsageInterval(previous, current);
+    if (!interval.valid) continue;
     last24Trend.push({
       time: new Date(current.collected_at).toISOString(),
-      used_kwh: round(used),
+      used_kwh: round(interval.usageKwh),
       remaining_kwh: round(current.remaining_kwh)
     });
   }
@@ -255,14 +275,20 @@ async function loadContext(now = new Date()) {
     yesterdaySameUsage: round(yesterdaySameStats.totalUsage),
     yesterdayUsage: round(yesterdayStats.totalUsage),
     weekUsage: round(weekStats.totalUsage),
+    weekGapCount: weekStats.gapCount,
+    weekUncertainKwh: weekStats.uncertainKwh,
     previousWeekUsage: round(previousWeekStats.totalUsage),
     previousWeekSameUsage: round(previousWeekSameStats.totalUsage),
     monthUsage: round(monthStats.totalUsage),
+    monthGapCount: monthStats.gapCount,
+    monthUncertainKwh: monthStats.uncertainKwh,
     previousMonthUsage: round(previousMonthStats.totalUsage),
     previousMonthSameUsage: round(previousMonthSameStats.totalUsage),
     samePeriodDelta,
     projectedTodayUsage: elapsedHours >= 3 && todayStats.dataPoints >= 2 ? paceProjection : null,
     todayDataPoints: todayStats.dataPoints,
+    todayGapCount: todayStats.gapCount,
+    todayUncertainKwh: todayStats.uncertainKwh,
     todayHourly,
     yesterdayHourly,
     peakHour: peak?.hour ?? null,
@@ -279,7 +305,10 @@ async function loadContext(now = new Date()) {
     dataAgeMinutes: latestCollectedAt ? round((now.getTime() - new Date(latestCollectedAt).getTime()) / 60000, 1) : null,
     deviceEnergy,
     dashboard,
-    dataComplete: todayStats.dataPoints >= 2
+    dataComplete: Boolean(todayStats.dataPoints >= 2
+      && todayStats.gapCount === 0
+      && latestCollectedAt
+      && now.getTime() - new Date(latestCollectedAt).getTime() <= 30 * 60 * 1000)
   };
 }
 

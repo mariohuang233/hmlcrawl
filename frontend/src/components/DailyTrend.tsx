@@ -14,6 +14,9 @@ interface DailyData {
   prev_day_used_kwh: number;
   vs_prev_day: number | null;
   device_breakdown?: DeviceBreakdown;
+  complete?: boolean;
+  uncertain_kwh?: number;
+  gap_count?: number;
 }
 
 interface DailyTrendProps {
@@ -105,6 +108,7 @@ const DailyTrend: React.FC<DailyTrendProps> = ({ isMobile = false, refreshKey = 
             <div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:4px;color:${colors.muted}">
               <span>总用电</span><strong style="color:${colors.textStrong}">${dataItem.used_kwh} kWh</strong>
             </div>
+            ${dataItem.complete === false ? `<div style="margin-bottom:5px;color:${colors.accent}">数据不完整，仅显示已确认用量${dataItem.uncertain_kwh ? `；另有 ${dataItem.uncertain_kwh} kWh 无法分配` : ''}</div>` : ''}
             ${deviceTooltipRows(dataItem.device_breakdown)}
             ${comparisonHtml}
           </div>
@@ -202,7 +206,9 @@ const DailyTrend: React.FC<DailyTrendProps> = ({ isMobile = false, refreshKey = 
         itemStyle: { color: deviceSeriesColors.other, opacity: 0.78, borderRadius: [4, 4, 0, 0] }
       },
       {
-        name: '总用电', type: 'line', data: data.map(item => item.used_kwh), smooth: true,
+        name: '总用电', type: 'line', data: data.map(item => item.complete === false
+          ? { value: item.used_kwh, symbol: 'emptyCircle', symbolSize: 7, itemStyle: { color: colors.accent } }
+          : item.used_kwh), smooth: true,
         symbol: 'none', z: 5,
         lineStyle: { color: colors.series, width: isMobile ? 2 : 2.25 },
         itemStyle: { color: colors.series, borderColor: colors.pointBorder, borderWidth: 1 }

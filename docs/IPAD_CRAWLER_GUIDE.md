@@ -64,6 +64,17 @@ python3 scripts/mobile_crawler.py --daemon
 
 **完成！** 就这么简单，不需要任何配置！
 
+### 越狱 iPhone：安装系统级自动重启（推荐）
+
+如果设备已经越狱，不要只依赖 iSH 保持后台；请在 NewTerm 等原生越狱终端中安装原生 Python，然后在项目目录使用 root 权限执行（不能在 iSH 的 Alpine 虚拟环境内安装）：
+
+```bash
+git pull
+sudo sh scripts/install_ios_launchd.sh
+```
+
+安装后由 iOS `launchd` 在开机时启动采集程序，并在进程被系统杀死或异常退出后自动拉起。程序每 5 分钟向网页上报一次轻量心跳，因此服务端可以区分“进程停止”“电表网站读取失败”和“上传失败”；运行日志保存在 `mobile_data/launchd.log`。如果 Railway 配置了 `API_TOKEN`，可通过 launchd 环境变量 `HML_API_TOKEN` 提供同一个值，后端地址也可以用 `HML_BACKEND_URL` 覆盖。
+
 如果看到类似以下输出，说明运行成功：
 
 ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-iPad/手机端轻量爬虫 v5.3 - 可靠上传与定时调度
+iPad/手机端轻量爬虫 v5.4 - 远程心跳与故障诊断
 ==============================================
 支持持续定时运行，包含本地缓存补发、休眠恢复补偿、心跳检测和自动恢复机制
 
@@ -37,8 +37,10 @@ import threading
 import signal
 from datetime import datetime, timezone
 
-BACKEND_URL = "https://thoryierbubu.up.railway.app/api/report"
-API_TOKEN = ""
+BACKEND_URL = os.environ.get("HML_BACKEND_URL", "https://thoryierbubu.up.railway.app/api/report").rstrip("/")
+HEARTBEAT_URL = BACKEND_URL.rsplit("/", 1)[0] + "/crawler/heartbeat"
+API_TOKEN = os.environ.get("HML_API_TOKEN", "").strip()
+VERSION = "5.4"
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mobile_data")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -52,6 +54,7 @@ DIRECT_IPS = [
 ]
 FETCH_INTERVAL = 10 * 60
 HEARTBEAT_INTERVAL = 60
+REMOTE_HEARTBEAT_INTERVAL = 5 * 60
 SCHEDULER_TICK_SECONDS = 5
 SUSPEND_RECOVERY_THRESHOLD = 30
 MAX_RETRIES = 3
@@ -63,6 +66,10 @@ UPLOAD_RETRY_BASE_DELAY = 2
 current_ip_index = 0
 last_active_time = time.time()
 is_running = True
+current_status = "starting"
+current_status_detail = ""
+last_successful_crawl_at = None
+last_failure_detail = ""
 
 def detect_default_source():
     configured = os.environ.get("CRAWLER_SOURCE", "").strip()
@@ -152,7 +159,7 @@ def _is_blocked(html):
     return False
 
 def fetch_html():
-    global current_ip_index
+    global current_ip_index, last_failure_detail
     url = f"https://{DIRECT_IPS[current_ip_index]}/nat/pay.aspx?mid={METER_ID}"
 
     headers = {
@@ -182,6 +189,7 @@ def fetch_html():
                 log(f"页面内容过短 ({len(html)} 字符)，可能是错误页")
             
             if _is_blocked(html):
+                last_failure_detail = f"IP {DIRECT_IPS[current_ip_index]} 被目标站点拦截"
                 log(f"当前 IP ({DIRECT_IPS[current_ip_index]}) 被拦截，切换到下一个 IP")
                 current_ip_index = (current_ip_index + 1) % len(DIRECT_IPS)
                 log(f"切换到 IP: {DIRECT_IPS[current_ip_index]}")
@@ -189,6 +197,7 @@ def fetch_html():
             
             return html
     except Exception as e:
+        last_failure_detail = describe_upload_error(e)
         log(f"请求失败: {e}")
         current_ip_index = (current_ip_index + 1) % len(DIRECT_IPS)
         log(f"切换到 IP: {DIRECT_IPS[current_ip_index]}")
@@ -302,6 +311,35 @@ def upload_record(record):
     save_local(record)
     return False
 
+def report_heartbeat(source, status=None, detail=None, opener=urllib.request.urlopen):
+    """向 Railway 上报进程状态；失败不影响主采集流程。"""
+    heartbeat_status = status or current_status or "alive"
+    payload = {
+        "source": source,
+        "status": heartbeat_status,
+        "detail": str(detail if detail is not None else current_status_detail)[:300],
+        "version": VERSION,
+        "last_success_at": last_successful_crawl_at
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": f"hmlcrawl-mobile/{VERSION}",
+        "Connection": "close"
+    }
+    if API_TOKEN:
+        headers["X-API-Token"] = API_TOKEN
+    request = urllib.request.Request(HEARTBEAT_URL, data=data, headers=headers)
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        with opener(request, timeout=15, context=context) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            return bool(result.get("success"))
+    except Exception as error:
+        log(f"远程心跳上报失败: {describe_upload_error(error)}")
+        return False
+
 def write_cached_records(filepath, records):
     if not records:
         if os.path.exists(filepath):
@@ -380,7 +418,7 @@ def replay_cached_data():
     return network_available
 
 def crawl_and_report(source):
-    global last_active_time
+    global last_active_time, current_status, current_status_detail, last_successful_crawl_at
     last_active_time = time.time()
     log("开始爬取...")
 
@@ -397,9 +435,17 @@ def crawl_and_report(source):
                     source=source
                 )
 
-                upload_record(record)
+                uploaded = upload_record(record)
                 last_active_time = time.time()
-                return True
+                if uploaded:
+                    last_successful_crawl_at = record["collected_at"]
+                    current_status = "ok"
+                    current_status_detail = f"余额 {record['remaining_kwh']} kWh"
+                else:
+                    current_status = "upload_failed"
+                    current_status_detail = "电量已读取并缓存，但上传 Railway 失败"
+                report_heartbeat(source, current_status, current_status_detail)
+                return uploaded
             else:
                 log("解析剩余电量失败，保存页面内容用于调试...")
                 debug_file = os.path.join(DATA_DIR, f"debug_html_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt")
@@ -417,17 +463,25 @@ def crawl_and_report(source):
             log(f"{int(delay)}秒后重试...")
             time.sleep(delay)
 
+    current_status = "fetch_failed"
+    current_status_detail = last_failure_detail or "连续读取电表网站失败"
+    report_heartbeat(source, current_status, current_status_detail)
     log("所有重试均失败")
     return False
 
-def heartbeat_monitor():
+def heartbeat_monitor(source):
     global last_active_time, is_running
     log("心跳监控线程已启动")
+    last_remote_heartbeat = 0
     while is_running:
         try:
             elapsed = time.time() - last_active_time
             if elapsed > FETCH_INTERVAL + 300:
                 log(f"警告: 长时间未活动 ({int(elapsed/60)}分钟)，可能被系统挂起")
+            if time.time() - last_remote_heartbeat >= REMOTE_HEARTBEAT_INTERVAL:
+                remote_status = current_status if current_status in ("fetch_failed", "upload_failed") else "alive"
+                report_heartbeat(source, remote_status, current_status_detail)
+                last_remote_heartbeat = time.time()
             
             time.sleep(HEARTBEAT_INTERVAL)
         except Exception as e:
@@ -467,7 +521,7 @@ def main_loop(daemon=True, source="ipad"):
     signal.signal(signal.SIGTERM, signal_handler)
 
     log("=" * 40)
-    log("iPad/手机端爬虫 v5.3 - 可靠上传与定时调度")
+    log(f"iPad/手机端爬虫 v{VERSION} - 远程心跳与故障诊断")
     log(f"电表: {METER_ID} ({METER_NAME})")
     log(f"间隔: {FETCH_INTERVAL // 60}分钟")
     log(f"心跳: {HEARTBEAT_INTERVAL}秒")
@@ -477,7 +531,8 @@ def main_loop(daemon=True, source="ipad"):
     log(f"守护恢复: {'开启' if daemon else '关闭'}")
     log("=" * 40)
 
-    heartbeat_thread = threading.Thread(target=heartbeat_monitor, daemon=True)
+    report_heartbeat(source, "starting", "采集程序已启动")
+    heartbeat_thread = threading.Thread(target=heartbeat_monitor, args=(source,), daemon=True)
     heartbeat_thread.start()
 
     interval = FETCH_INTERVAL

@@ -60,6 +60,12 @@ interface OverviewData {
     month_data_complete: boolean;
     week_actual_start: string;
     month_actual_start: string;
+    today_data_complete?: boolean;
+    data_stale?: boolean;
+    gap_count?: number;
+    uncertain_kwh?: number;
+    period_gap_count?: number;
+    period_uncertain_kwh?: number;
   };
 }
 
@@ -73,8 +79,8 @@ const Overview: React.FC<OverviewProps> = ({ data }) => {
     rootMargin: '50px'
   });
   
-  const isDataIncomplete = data.data_coverage && 
-    (!data.data_coverage.week_data_complete || !data.data_coverage.month_data_complete);
+  const isDataIncomplete = data.data_coverage &&
+    (!data.data_coverage.week_data_complete || !data.data_coverage.month_data_complete || data.data_coverage.today_data_complete === false);
   
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString('zh-CN', { 
@@ -225,7 +231,13 @@ const Overview: React.FC<OverviewProps> = ({ data }) => {
       {isDataIncomplete && (
         <div className="data-warning">
           <strong>数据提示</strong>
-          <span>数据不完整：数据库中只有从 {data.data_coverage?.earliest_data ? formatDate(data.data_coverage.earliest_data) : '最近'} 开始的记录，因此本周和本月用电量可能相同。</span>
+          <span>{data.data_coverage?.data_stale
+            ? '采集已超过 30 分钟未更新，当前用电仅供参考，余额预测已暂停。'
+            : Number(data.data_coverage?.gap_count || 0) > 0
+              ? `今日存在采集断档，约 ${data.data_coverage?.uncertain_kwh || 0} kWh 无法可靠分配，当前仅显示已确认用量。`
+              : Number(data.data_coverage?.period_gap_count || 0) > 0
+                ? `本月存在 ${data.data_coverage?.period_gap_count} 处采集断档，约 ${data.data_coverage?.period_uncertain_kwh || 0} kWh 无法可靠分配，周期统计仅包含已确认用量。`
+              : `数据不完整：数据库中只有从 ${data.data_coverage?.earliest_data ? formatDate(data.data_coverage.earliest_data) : '最近'} 开始的记录。`}</span>
         </div>
       )}
       

@@ -29,6 +29,9 @@ export interface DailyTrendData {
   prev_day_used_kwh: number;
   vs_prev_day: number | null;
   device_breakdown?: DeviceBreakdownData;
+  complete?: boolean;
+  uncertain_kwh?: number;
+  gap_count?: number;
 }
 
 export interface MonthlyTrendData {

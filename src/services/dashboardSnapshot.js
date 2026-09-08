@@ -36,7 +36,7 @@ function buildOverview(context, earliestData, recentCrawlResults, monthlyTrend, 
     : null;
   const projectedDaily = Number(context.projectedTodayUsage || context.todayUsage || 0);
   const consumptionRate = projectedDaily > 0 ? projectedDaily / 24 : 0;
-  const hoursRemaining = consumptionRate > 0 ? context.remainingKwh / consumptionRate : null;
+  const hoursRemaining = context.dataComplete && consumptionRate > 0 ? context.remainingKwh / consumptionRate : null;
   const beijingNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
   const elapsedDays = Math.max(1, beijingNow.getUTCDate());
   const daysInMonth = new Date(Date.UTC(beijingNow.getUTCFullYear(), beijingNow.getUTCMonth() + 1, 0)).getUTCDate();
@@ -84,8 +84,18 @@ function buildOverview(context, earliestData, recentCrawlResults, monthlyTrend, 
     },
     data_coverage: {
       earliest_data: earliestData?.collected_at || null,
-      week_data_complete: Boolean(earliestData?.collected_at && new Date(earliestData.collected_at) <= new Date(now.getTime() - 7 * DAY_MS)),
-      month_data_complete: Boolean(earliestData?.collected_at && new Date(earliestData.collected_at) <= monthStart),
+      today_data_complete: Boolean(context.dataComplete),
+      data_stale: dataAgeMinutes === null || dataAgeMinutes > 30,
+      gap_count: Number(context.todayGapCount || 0),
+      uncertain_kwh: Number(context.todayUncertainKwh || 0),
+      period_gap_count: Number(context.monthGapCount || 0),
+      period_uncertain_kwh: Number(context.monthUncertainKwh || 0),
+      week_data_complete: Boolean(earliestData?.collected_at
+        && new Date(earliestData.collected_at) <= new Date(now.getTime() - 7 * DAY_MS)
+        && Number(context.weekGapCount || 0) === 0),
+      month_data_complete: Boolean(earliestData?.collected_at
+        && new Date(earliestData.collected_at) <= monthStart
+        && Number(context.monthGapCount || 0) === 0),
       week_actual_start: actualWeekStart.toISOString(),
       month_actual_start: actualMonthStart.toISOString()
     }
@@ -120,6 +130,9 @@ function buildThirtyDays(context) {
     return {
       date: item.date,
       used_kwh: item.usageKwh,
+      complete: item.complete,
+      uncertain_kwh: item.uncertainKwh,
+      gap_count: item.gapCount,
       prev_day_used_kwh: previous,
       vs_prev_day: index ? percentageChange(item.usageKwh, previous) : null,
       device_breakdown: { ...withOther(rawBreakdown, item.usageKwh), available: Boolean(rawBreakdown) }
