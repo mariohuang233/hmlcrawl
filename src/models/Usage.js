@@ -1,5 +1,22 @@
 const mongoose = require('mongoose');
-const { maxTrustedGapMinutes } = require('../utils/usageQuality');
+const { maxTrustedGapMinutes, expectedIntervalMinutes, estimateGapSegments } = require('../utils/usageQuality');
+
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function beijingBucketParts(date) {
+  const shifted = new Date(new Date(date).getTime() + BEIJING_OFFSET_MS);
+  const weekday = shifted.getUTCDay();
+  return {
+    key: shifted.toISOString().slice(0, 10),
+    hour: shifted.getUTCHours(),
+    dayType: weekday === 0 || weekday === 6 ? 'weekend' : 'weekday'
+  };
+}
+
+function round(value, digits = 3) {
+  const factor = 10 ** digits;
+  return Math.round(Number(value || 0) * factor) / factor;
+}
 
 const usageSchema = new mongoose.Schema({
   meter_id: {
@@ -65,17 +82,9 @@ usageSchema.statics.getUsageInRange = function(meterId, startDate, endDate) {
 };
 
 // 在 MongoDB 内完成相邻读数差值和时间分桶，避免把数万条原始记录传回 Railway。
-usageSchema.statics.getUsageBuckets = function(meterId, startDate, endDate, granularity = 'day') {
+usageSchema.statics.getUsageBuckets = async function(meterId, startDate, endDate, granularity = 'day') {
   const maxGapMs = maxTrustedGapMinutes() * 60 * 1000;
-  const dateFormat = granularity === 'month' ? '%Y-%m' : '%Y-%m-%d';
-  const groupId = granularity === 'hour'
-    ? {
-        key: { $dateToString: { date: '$collected_at', format: dateFormat, timezone: 'Asia/Shanghai' } },
-        hour: { $hour: { date: '$collected_at', timezone: 'Asia/Shanghai' } }
-      }
-    : { key: { $dateToString: { date: '$collected_at', format: dateFormat, timezone: 'Asia/Shanghai' } } };
-
-  return this.aggregate([
+  const hourlyBuckets = await this.aggregate([
     {
       $match: {
         meter_id: meterId,
@@ -95,6 +104,8 @@ usageSchema.statics.getUsageBuckets = function(meterId, startDate, endDate, gran
     {
       $project: {
         collected_at: 1,
+        remaining_kwh: 1,
+        previousCollectedAt: 1,
         previousRemainingKwh: 1,
         usedKwh: { $subtract: ['$previousRemainingKwh', '$remaining_kwh'] },
         gapMs: { $subtract: ['$collected_at', '$previousCollectedAt'] }
@@ -103,31 +114,190 @@ usageSchema.statics.getUsageBuckets = function(meterId, startDate, endDate, gran
     { $match: { previousRemainingKwh: { $ne: null }, usedKwh: { $gte: 0 }, gapMs: { $gte: 0 } } },
     {
       $group: {
-        _id: groupId,
+        _id: {
+          key: { $dateToString: { date: '$collected_at', format: '%Y-%m-%d', timezone: 'Asia/Shanghai' } },
+          hour: { $hour: { date: '$collected_at', timezone: 'Asia/Shanghai' } }
+        },
         used_kwh: { $sum: { $cond: [{ $lte: ['$gapMs', maxGapMs] }, '$usedKwh', 0] } },
-        uncertain_kwh: { $sum: { $cond: [{ $gt: ['$gapMs', maxGapMs] }, '$usedKwh', 0] } },
         gap_count: { $sum: { $cond: [{ $gt: ['$gapMs', maxGapMs] }, 1, 0] } },
         interval_count: { $sum: 1 },
         valid_interval_count: { $sum: { $cond: [{ $lte: ['$gapMs', maxGapMs] }, 1, 0] } },
-        max_gap_minutes: { $max: { $divide: ['$gapMs', 60000] } }
+        max_gap_minutes: { $max: { $divide: ['$gapMs', 60000] } },
+        gap_windows: {
+          $push: {
+            $cond: [
+              { $gt: ['$gapMs', maxGapMs] },
+              {
+                previousCollectedAt: '$previousCollectedAt',
+                collected_at: '$collected_at',
+                previousRemainingKwh: '$previousRemainingKwh',
+                remainingKwh: '$remaining_kwh',
+                usageKwh: '$usedKwh'
+              },
+              null
+            ]
+          }
+        }
       }
     },
     {
       $project: {
         _id: 0,
         key: '$_id.key',
-        ...(granularity === 'hour' ? { hour: '$_id.hour' } : {}),
+        hour: '$_id.hour',
         used_kwh: { $round: ['$used_kwh', 3] },
-        uncertain_kwh: { $round: ['$uncertain_kwh', 3] },
         gap_count: 1,
         interval_count: 1,
         valid_interval_count: 1,
         max_gap_minutes: { $round: ['$max_gap_minutes', 1] },
-        complete: { $eq: ['$gap_count', 0] }
+        gap_windows: 1
       }
     },
-    { $sort: granularity === 'hour' ? { key: 1, hour: 1 } : { key: 1 } }
+    { $sort: { key: 1, hour: 1 } }
   ]).option({ allowDiskUse: true });
+
+  const profileTotals = new Map();
+  const addProfile = (profileKey, value) => {
+    const entry = profileTotals.get(profileKey) || { total: 0, samples: 0 };
+    entry.total += value;
+    entry.samples++;
+    profileTotals.set(profileKey, entry);
+  };
+  hourlyBuckets.forEach(bucket => {
+    if (Number(bucket.valid_interval_count || 0) <= 0) return;
+    const [year, month, dayOfMonth] = bucket.key.split('-').map(Number);
+    const day = new Date(Date.UTC(year, month - 1, dayOfMonth)).getUTCDay();
+    const dayType = day === 0 || day === 6 ? 'weekend' : 'weekday';
+    const value = Math.max(0, Number(bucket.used_kwh || 0));
+    addProfile(`${dayType}:${bucket.hour}`, value);
+    addProfile(`all:${bucket.hour}`, value);
+  });
+  const historicalProfile = Object.fromEntries([...profileTotals.entries()].map(([key, entry]) => [
+    key,
+    { kwhPerHour: entry.total / entry.samples, samples: entry.samples }
+  ]));
+
+  const byHour = new Map(hourlyBuckets.map(bucket => [`${bucket.key}:${bucket.hour}`, {
+    ...bucket,
+    measured_kwh: Number(bucket.used_kwh || 0),
+    estimated_kwh: 0,
+    uncertain_kwh: 0,
+    resolved_gap_count: 0,
+    unresolved_gap_count: 0,
+    estimated_interval_count: 0,
+    estimate_confidence_total: 0
+  }]));
+  const ensureBucket = parts => {
+    const id = `${parts.key}:${parts.hour}`;
+    if (!byHour.has(id)) {
+      byHour.set(id, {
+        key: parts.key,
+        hour: parts.hour,
+        used_kwh: 0,
+        measured_kwh: 0,
+        estimated_kwh: 0,
+        uncertain_kwh: 0,
+        gap_count: 0,
+        resolved_gap_count: 0,
+        unresolved_gap_count: 0,
+        interval_count: 0,
+        valid_interval_count: 0,
+        estimated_interval_count: 0,
+        max_gap_minutes: 0,
+        estimate_confidence_total: 0,
+        gap_windows: []
+      });
+    }
+    return byHour.get(id);
+  };
+
+  for (const sourceBucket of hourlyBuckets) {
+    const windows = (sourceBucket.gap_windows || []).filter(Boolean);
+    for (const gap of windows) {
+      const estimation = estimateGapSegments(
+        { collected_at: gap.previousCollectedAt, remaining_kwh: gap.previousRemainingKwh },
+        { collected_at: gap.collected_at, remaining_kwh: gap.remainingKwh },
+        historicalProfile,
+        { slotMinutes: expectedIntervalMinutes() }
+      );
+      if (!estimation.resolved) {
+        const target = ensureBucket(beijingBucketParts(gap.collected_at));
+        target.uncertain_kwh += Number(gap.usageKwh || 0);
+        target.unresolved_gap_count++;
+        continue;
+      }
+      estimation.segments.forEach(segment => {
+        const midpoint = new Date((segment.start.getTime() + segment.end.getTime()) / 2);
+        if (segment.end <= startDate || segment.start >= endDate) return;
+        const target = ensureBucket(beijingBucketParts(midpoint));
+        target.estimated_kwh += segment.usageKwh;
+        target.estimate_confidence_total += segment.usageKwh * estimation.confidence;
+        target.estimated_interval_count++;
+      });
+      ensureBucket(beijingBucketParts(gap.collected_at)).resolved_gap_count++;
+    }
+  }
+
+  const normalized = [...byHour.values()].map(bucket => {
+    const estimated = Number(bucket.estimated_kwh || 0);
+    return {
+      key: bucket.key,
+      hour: bucket.hour,
+      used_kwh: Number(bucket.measured_kwh || 0) + estimated,
+      measured_kwh: Number(bucket.measured_kwh || 0),
+      estimated_kwh: estimated,
+      uncertain_kwh: Number(bucket.uncertain_kwh || 0),
+      gap_count: Number(bucket.gap_count || 0),
+      resolved_gap_count: Number(bucket.resolved_gap_count || 0),
+      unresolved_gap_count: Number(bucket.unresolved_gap_count || 0),
+      interval_count: Number(bucket.interval_count || 0),
+      valid_interval_count: Number(bucket.valid_interval_count || 0),
+      estimated_interval_count: Number(bucket.estimated_interval_count || 0),
+      max_gap_minutes: Number(bucket.max_gap_minutes || 0),
+      estimate_confidence: estimated > 0 ? Math.round(bucket.estimate_confidence_total / estimated) : null,
+      complete: Number(bucket.unresolved_gap_count || 0) === 0
+    };
+  }).filter(bucket => {
+    const start = new Date(`${bucket.key}T${String(bucket.hour).padStart(2, '0')}:00:00.000+08:00`);
+    return start <= endDate && new Date(start.getTime() + 3600000) > startDate;
+  }).sort((a, b) => a.key.localeCompare(b.key) || a.hour - b.hour);
+
+  if (granularity === 'hour') return normalized.map(bucket => ({
+    ...bucket,
+    used_kwh: round(bucket.used_kwh),
+    measured_kwh: round(bucket.measured_kwh),
+    estimated_kwh: round(bucket.estimated_kwh),
+    uncertain_kwh: round(bucket.uncertain_kwh)
+  }));
+  const grouped = new Map();
+  normalized.forEach(bucket => {
+    const key = granularity === 'month' ? bucket.key.slice(0, 7) : bucket.key;
+    const target = grouped.get(key) || {
+      key,
+      used_kwh: 0, measured_kwh: 0, estimated_kwh: 0, uncertain_kwh: 0,
+      gap_count: 0, resolved_gap_count: 0, unresolved_gap_count: 0,
+      interval_count: 0, valid_interval_count: 0, estimated_interval_count: 0,
+      max_gap_minutes: 0, estimate_confidence_total: 0
+    };
+    ['used_kwh', 'measured_kwh', 'estimated_kwh', 'uncertain_kwh', 'gap_count',
+      'resolved_gap_count', 'unresolved_gap_count', 'interval_count', 'valid_interval_count',
+      'estimated_interval_count'].forEach(field => { target[field] += Number(bucket[field] || 0); });
+    target.max_gap_minutes = Math.max(target.max_gap_minutes, bucket.max_gap_minutes);
+    target.estimate_confidence_total += Number(bucket.estimated_kwh || 0) * Number(bucket.estimate_confidence || 0);
+    grouped.set(key, target);
+  });
+  return [...grouped.values()].map(bucket => ({
+    ...bucket,
+    used_kwh: round(bucket.used_kwh),
+    measured_kwh: round(bucket.measured_kwh),
+    estimated_kwh: round(bucket.estimated_kwh),
+    uncertain_kwh: round(bucket.uncertain_kwh),
+    estimate_confidence: bucket.estimated_kwh > 0
+      ? Math.round(bucket.estimate_confidence_total / bucket.estimated_kwh)
+      : null,
+    complete: bucket.unresolved_gap_count === 0,
+    estimate_confidence_total: undefined
+  })).sort((a, b) => a.key.localeCompare(b.key));
 };
 
 // 静态方法：获取最新的用电数据
@@ -278,23 +448,8 @@ usageSchema.statics.getDailyUsageStats = async function(meterId, daysCount = 7) 
 
     const startDate = new Date(todayStart.getTime() - daysCount * 24 * 60 * 60 * 1000);
 
-    const data = await this.getUsageInRange(meterId, startDate, now);
-
-    const dailyUsage = {};
-    for (let i = 1; i < data.length; i++) {
-      const prev = data[i - 1];
-      const curr = data[i];
-      const diff = prev.remaining_kwh - curr.remaining_kwh;
-      if (diff < 0) continue;
-
-      const beijingTime = new Date(curr.collected_at.getTime() + 8 * 60 * 60 * 1000);
-      const dateStr = beijingTime.toISOString().split('T')[0];
-
-      if (!dailyUsage[dateStr]) {
-        dailyUsage[dateStr] = 0;
-      }
-      dailyUsage[dateStr] += diff;
-    }
+    const buckets = await this.getUsageBuckets(meterId, startDate, now, 'day');
+    const dailyUsage = new Map(buckets.map(bucket => [bucket.key, bucket]));
 
     const result = [];
     for (let i = daysCount - 1; i >= 0; i--) {
@@ -304,7 +459,10 @@ usageSchema.statics.getDailyUsageStats = async function(meterId, daysCount = 7) 
 
       result.push({
         date: dateStr,
-        usageKwh: Math.round((dailyUsage[dateStr] || 0) * 100) / 100,
+        usageKwh: round(dailyUsage.get(dateStr)?.used_kwh, 2),
+        estimatedKwh: round(dailyUsage.get(dateStr)?.estimated_kwh, 2),
+        estimateConfidence: dailyUsage.get(dateStr)?.estimate_confidence ?? null,
+        complete: dailyUsage.get(dateStr)?.complete ?? true,
         dayOfWeek: beijingDate.getDay()
       });
     }
@@ -325,27 +483,19 @@ usageSchema.statics.getHourlyUsagePattern = async function(meterId, daysCount = 
 
     const startDate = new Date(todayStart.getTime() - daysCount * 24 * 60 * 60 * 1000);
 
-    const data = await this.getUsageInRange(meterId, startDate, now);
-
-    const hourlyPattern = Array.from({ length: 24 }, () => ({ total: 0, count: 0 }));
-
-    for (let i = 1; i < data.length; i++) {
-      const prev = data[i - 1];
-      const curr = data[i];
-      const diff = prev.remaining_kwh - curr.remaining_kwh;
-      if (diff < 0) continue;
-
-      const beijingHour = Math.floor((curr.collected_at.getTime() + 8 * 60 * 60 * 1000) / (1000 * 60 * 60)) % 24;
-      if (beijingHour >= 0 && beijingHour < 24) {
-        hourlyPattern[beijingHour].total += diff;
-        hourlyPattern[beijingHour].count++;
-      }
-    }
+    const buckets = await this.getUsageBuckets(meterId, startDate, now, 'hour');
+    const hourlyPattern = Array.from({ length: 24 }, () => ({ total: 0, estimated: 0, days: new Set() }));
+    buckets.forEach(bucket => {
+      hourlyPattern[bucket.hour].total += Number(bucket.used_kwh || 0);
+      hourlyPattern[bucket.hour].estimated += Number(bucket.estimated_kwh || 0);
+      hourlyPattern[bucket.hour].days.add(bucket.key);
+    });
 
     return hourlyPattern.map(h => ({
       hour: h.hour !== undefined ? h.hour : hourlyPattern.indexOf(h),
-      avgKwh: h.count > 0 ? Math.round((h.total / h.count) * 100) / 100 : 0,
-      count: h.count
+      avgKwh: h.days.size > 0 ? round(h.total / h.days.size, 2) : 0,
+      estimatedKwh: round(h.estimated, 2),
+      count: h.days.size
     }));
   } catch (error) {
     console.error('获取用电时段模式失败:', error.message);
@@ -361,26 +511,24 @@ usageSchema.statics.getTodayHourlyUsage = async function(meterId) {
     todayStart.setHours(0, 0, 0, 0);
     todayStart.setTime(todayStart.getTime() - 8 * 60 * 60 * 1000);
 
-    const data = await this.getUsageInRange(meterId, todayStart, now);
-
-    const hourlyUsage = Array.from({ length: 24 }, (_, i) => ({ hour: i, kwh: 0, count: 0 }));
-
-    for (let i = 1; i < data.length; i++) {
-      const prev = data[i - 1];
-      const curr = data[i];
-      const diff = prev.remaining_kwh - curr.remaining_kwh;
-      if (diff < 0) continue;
-
-      const beijingHour = Math.floor((curr.collected_at.getTime() + 8 * 60 * 60 * 1000) / (1000 * 60 * 60)) % 24;
-      if (beijingHour >= 0 && beijingHour < 24) {
-        hourlyUsage[beijingHour].kwh += diff;
-        hourlyUsage[beijingHour].count++;
-      }
-    }
+    const buckets = await this.getUsageBuckets(meterId, todayStart, now, 'hour');
+    const byHour = new Map(buckets.map(bucket => [bucket.hour, bucket]));
+    const hourlyUsage = Array.from({ length: 24 }, (_, hour) => {
+      const bucket = byHour.get(hour);
+      return {
+        hour,
+        kwh: round(bucket?.used_kwh, 2),
+        estimatedKwh: round(bucket?.estimated_kwh, 2),
+        estimateConfidence: bucket?.estimate_confidence ?? null,
+        count: Number(bucket?.valid_interval_count || 0) + Number(bucket?.estimated_interval_count || 0)
+      };
+    });
 
     return hourlyUsage.map(h => ({
       hour: h.hour,
-      kwh: Math.round(h.kwh * 100) / 100,
+      kwh: round(h.kwh, 2),
+      estimatedKwh: round(h.estimatedKwh, 2),
+      estimateConfidence: h.estimateConfidence,
       count: h.count
     }));
   } catch (error) {

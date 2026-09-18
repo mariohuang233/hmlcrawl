@@ -32,6 +32,8 @@ export interface DailyTrendData {
   complete?: boolean;
   uncertain_kwh?: number;
   gap_count?: number;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 export interface MonthlyTrendData {
@@ -40,6 +42,8 @@ export interface MonthlyTrendData {
   prev_month_used_kwh: number;
   vs_prev_month: number | null;
   device_breakdown?: DeviceBreakdownData;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 export interface DeviceEnergySnapshot {
@@ -86,6 +90,7 @@ export interface AssistantQueryPlan {
   needsAI: boolean;
   confidence: number;
   intent: string;
+  context?: { mode: 'inherit' | 'reset'; inheritedSlots: string[] };
 }
 
 export interface AssistantAnswer {

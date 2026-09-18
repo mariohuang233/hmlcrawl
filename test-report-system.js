@@ -84,11 +84,23 @@ test('period validation rejects missing and stale data', () => {
       dataPoints: 100,
       remainingKwh: 10,
       latestCollectedAt: new Date('2026-07-29T15:50:00.000Z'),
-      gapCount: 1,
+      unresolvedGapCount: 1,
       uncertainKwh: 5.4
     });
     assert.equal(gap.valid, false);
     assert.match(gap.reason, /5.4 度无法可靠分配/);
+
+    assert.equal(validatePeriodSummary({
+      end,
+      dataPoints: 1,
+      effectiveDataPoints: 4,
+      remainingKwh: 10,
+      latestCollectedAt: new Date('2026-07-29T15:50:00.000Z'),
+      gapCount: 1,
+      resolvedGapCount: 1,
+      unresolvedGapCount: 0,
+      estimatedKwh: 5.4
+    }).valid, true);
   } finally {
     if (originalMin === undefined) delete process.env.REPORT_MIN_DATA_POINTS;
     else process.env.REPORT_MIN_DATA_POINTS = originalMin;
@@ -147,4 +159,19 @@ test('weekly and monthly templates contain the agreed sections', () => {
   assert.match(monthly.message, /平均充值间隔/);
   assert.match(monthly.message, /月度建议/);
   assert.match(monthly.message, /热水器：4.20 度/);
+});
+
+test('weekly and monthly templates disclose estimated gap usage', () => {
+  const start = new Date('2026-07-19T16:00:00.000Z');
+  const end = new Date('2026-07-26T15:59:59.999Z');
+  const current = {
+    ...makeSummary(start, end),
+    estimatedKwh: 3.25,
+    resolvedGapCount: 2,
+    estimateConfidence: 76,
+    effectiveCoveragePercent: 99
+  };
+  const previous = makeSummary(start, end);
+  assert.match(buildWeeklyMessage(current, previous).message, /按历史相似时段估算并分摊 3.25 度/);
+  assert.match(buildMonthlyMessage(current, previous).message, /补全后 99%/);
 });

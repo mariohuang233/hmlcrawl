@@ -3,6 +3,7 @@ import React, { Suspense, useEffect, useRef, useState } from 'react';
 interface DeferredSectionProps {
   children: React.ReactNode;
   label: string;
+  id?: string;
   minHeight?: number;
   rootMargin?: string;
   eager?: boolean;
@@ -11,6 +12,7 @@ interface DeferredSectionProps {
 const DeferredSection: React.FC<DeferredSectionProps> = ({
   children,
   label,
+  id,
   minHeight = 380,
   rootMargin = '700px 0px',
   eager = false
@@ -49,6 +51,7 @@ const DeferredSection: React.FC<DeferredSectionProps> = ({
 
   return (
     <div
+      id={id}
       ref={containerRef}
       className={`deferred-section ${shouldRender ? 'is-rendered' : 'is-pending'}`}
       style={shouldRender ? undefined : { minHeight }}

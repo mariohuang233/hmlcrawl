@@ -109,6 +109,44 @@ test('classifies supported electricity questions deterministically', () => {
   assert.equal(classifyIntent('讲个笑话'), 'unknown');
 });
 
+test('keeps invalid turns out of the active conversation frame', () => {
+  const outOfScopePlan = buildQueryPlan('今天天气如何？');
+  const nextPlan = buildQueryPlan('今天用了多少电？', [
+    { role: 'user', content: '今天天气如何？' },
+    { role: 'assistant', content: '这个问题不属于用电范围', plan: outOfScopePlan }
+  ]);
+  assert.equal(nextPlan.action, 'query');
+  assert.equal(nextPlan.intent, 'today');
+  assert.equal(nextPlan.context.mode, 'reset');
+  assert.deepEqual(nextPlan.context.inheritedSlots, []);
+});
+
+test('inherits only omitted slots and lets explicit slots win', () => {
+  const airConditionerPlan = buildQueryPlan('空调今天用了多少电？');
+  const deviceFollowUp = buildQueryPlan('那热水器呢？', [
+    { role: 'assistant', content: '空调今天用了 1.2 kWh', plan: airConditionerPlan }
+  ]);
+  assert.deepEqual(deviceFollowUp.entities, ['water_heater']);
+  assert.equal(deviceFollowUp.timeRange.kind, 'today');
+  assert.equal(deviceFollowUp.context.mode, 'inherit');
+  assert.ok(deviceFollowUp.context.inheritedSlots.includes('timeRange'));
+  assert.ok(!deviceFollowUp.context.inheritedSlots.includes('entities'));
+
+  const explicitNewQuestion = buildQueryPlan('预计本月用多少电？', [
+    { role: 'assistant', content: '空调今天用了 1.2 kWh', plan: airConditionerPlan }
+  ]);
+  assert.deepEqual(explicitNewQuestion.entities, ['total']);
+  assert.equal(explicitNewQuestion.action, 'forecast');
+  assert.equal(explicitNewQuestion.timeRange.kind, 'this_month');
+  assert.equal(explicitNewQuestion.context.mode, 'reset');
+
+  const unrelatedNewQuestion = buildQueryPlan('今天心情如何？', [
+    { role: 'assistant', content: '空调今天用了 1.2 kWh', plan: airConditionerPlan }
+  ]);
+  assert.equal(unrelatedNewQuestion.action, 'clarify');
+  assert.equal(unrelatedNewQuestion.context.mode, 'reset');
+});
+
 test('asks for clarification instead of guessing an unknown intent', () => {
   const answer = buildClarificationAnswer();
   assert.equal(answer.intent, 'clarification');

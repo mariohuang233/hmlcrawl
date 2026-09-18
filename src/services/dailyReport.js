@@ -200,6 +200,10 @@ async function fetchDailyData(meterId, now = new Date()) {
       reportDate: reportRange.periodKey,
       dataPoints: reportStats.dataPoints,
       coveragePercent: reportStats.coveragePercent,
+      effectiveCoveragePercent: reportStats.effectiveCoveragePercent,
+      estimatedKwh: reportStats.estimatedKwh,
+      resolvedGapCount: reportStats.resolvedGapCount,
+      estimateConfidence: reportStats.estimateConfidence,
       latestCollectedAt: reportStats.latestCollectedAt,
       timestamp: now
     };
@@ -252,6 +256,9 @@ function generateReportMessage(data) {
     message += ` ❄️ 空调 ${Number(data.deviceBreakdown.air_conditioner_kwh || 0).toFixed(2)} 度（${percent(data.deviceBreakdown.air_conditioner_kwh)}%）\n`;
     message += ` 🚿 热水器 ${Number(data.deviceBreakdown.water_heater_kwh || 0).toFixed(2)} 度（${percent(data.deviceBreakdown.water_heater_kwh)}%）\n`;
     message += ` 🏠 其他电器 ${Number(data.deviceBreakdown.other_kwh || 0).toFixed(2)} 度（${percent(data.deviceBreakdown.other_kwh)}%）\n`;
+  }
+  if (Number(data.estimatedKwh || 0) > 0) {
+    message += ` 🧩 含缺口估算 ${Number(data.estimatedKwh).toFixed(2)} 度（${Number(data.resolvedGapCount || 0)} 处，置信度 ${Number(data.estimateConfidence || 0)}%）\n`;
   }
   
   const predictedTime = duration.hours !== null ? new Date(data.timestamp.getTime() + duration.hours * 60 * 60 * 1000) : null;
@@ -358,7 +365,10 @@ function generateReportMessage(data) {
     message += ` 📅 统计截止 23:59`;
   }
   if (data.coveragePercent !== undefined) {
-    message += ` ｜ 数据完整率 ${data.coveragePercent}%`;
+    message += ` ｜ 实采完整率 ${data.coveragePercent}%`;
+    if (Number(data.estimatedKwh || 0) > 0 && data.effectiveCoveragePercent !== undefined) {
+      message += `，补全后 ${data.effectiveCoveragePercent}%`;
+    }
   }
 
   return {

@@ -99,7 +99,8 @@ function shiftRange(range, mode) {
 }
 
 async function calculatePeriodSummary(meterId, range) {
-  const [baseline, readings] = await Promise.all([
+  const historyStart = new Date(range.start.getTime() - 56 * DAY_MS);
+  const [baseline, readings, historyBuckets] = await Promise.all([
     Usage.findOne({
       meter_id: meterId,
       collected_at: { $lt: range.start }
@@ -113,7 +114,8 @@ async function calculatePeriodSummary(meterId, range) {
     })
       .select('remaining_kwh collected_at')
       .sort({ collected_at: 1 })
-      .lean()
+      .lean(),
+    Usage.getUsageBuckets(meterId, historyStart, range.end, 'hour')
   ]);
 
   const sequence = baseline ? [baseline, ...readings] : readings;
@@ -125,10 +127,15 @@ async function calculatePeriodSummary(meterId, range) {
   }));
   let totalUsage = 0;
   let validPoints = 0;
+  let estimatedPoints = 0;
+  let estimatedKwh = 0;
+  let estimateConfidenceTotal = 0;
   let rechargeCount = 0;
   let rechargeKwh = 0;
   const rechargeTimes = [];
   let gapCount = 0;
+  let resolvedGapCount = 0;
+  let unresolvedGapCount = 0;
   let uncertainKwh = 0;
   let maxGapMinutes = 0;
 
@@ -139,32 +146,51 @@ async function calculatePeriodSummary(meterId, range) {
 
     const interval = classifyUsageInterval(previous, current);
     if (Number.isFinite(interval.gapMinutes)) maxGapMinutes = Math.max(maxGapMinutes, interval.gapMinutes);
-    if (interval.valid) {
-      totalUsage += interval.usageKwh;
-      validPoints++;
-      const dateKey = formatDateKey(current.collected_at);
-      dailyMap.set(dateKey, (dailyMap.get(dateKey) || 0) + interval.usageKwh);
-      const hour = toBeijingParts(current.collected_at).hour;
-      hourlyUsage[hour].kwh += interval.usageKwh;
-      hourlyUsage[hour].count++;
-    } else if (interval.reason === 'gap') {
-      gapCount++;
-      uncertainKwh += Number(interval.uncertainKwh || 0);
-    } else if (interval.reason === 'recharge' && Number(interval.rechargeKwh || 0) > 0.1) {
+    if (interval.reason === 'recharge' && Number(interval.rechargeKwh || 0) > 0.1) {
       rechargeCount++;
       rechargeKwh += interval.rechargeKwh;
       rechargeTimes.push(current.collected_at);
     }
   }
 
+  const selectedBuckets = historyBuckets.filter(bucket => {
+    const hourStart = new Date(`${bucket.key}T${String(bucket.hour).padStart(2, '0')}:00:00.000+08:00`);
+    return hourStart <= range.end && new Date(hourStart.getTime() + 60 * 60 * 1000) > range.start;
+  });
+  selectedBuckets.forEach(bucket => {
+    const used = Number(bucket.used_kwh || 0);
+    const estimated = Number(bucket.estimated_kwh || 0);
+    totalUsage += used;
+    validPoints += Number(bucket.valid_interval_count || 0);
+    estimatedPoints += Number(bucket.estimated_interval_count || 0);
+    estimatedKwh += estimated;
+    estimateConfidenceTotal += estimated * Number(bucket.estimate_confidence || 0);
+    gapCount += Number(bucket.gap_count || 0);
+    resolvedGapCount += Number(bucket.resolved_gap_count || 0);
+    unresolvedGapCount += Number(bucket.unresolved_gap_count || 0);
+    uncertainKwh += Number(bucket.uncertain_kwh || 0);
+    maxGapMinutes = Math.max(maxGapMinutes, Number(bucket.max_gap_minutes || 0));
+
+    const existingDay = dailyMap.get(bucket.key) || { usageKwh: 0, estimatedKwh: 0 };
+    existingDay.usageKwh += used;
+    existingDay.estimatedKwh += estimated;
+    dailyMap.set(bucket.key, existingDay);
+    hourlyUsage[bucket.hour].kwh += used;
+    hourlyUsage[bucket.hour].estimatedKwh = Number(hourlyUsage[bucket.hour].estimatedKwh || 0) + estimated;
+    hourlyUsage[bucket.hour].count += Number(bucket.valid_interval_count || 0) + Number(bucket.estimated_interval_count || 0);
+  });
+
   const expectedMinutes = expectedIntervalMinutes();
   const periodMinutes = (range.end.getTime() - range.start.getTime() + 1) / 60000;
   const expectedPoints = Math.max(1, Math.floor(periodMinutes / expectedMinutes));
   const coveragePercent = Math.min(100, Math.round(readings.length / expectedPoints * 100));
+  const effectiveDataPoints = validPoints + estimatedPoints;
+  const effectiveCoveragePercent = Math.min(100, Math.round(effectiveDataPoints / expectedPoints * 100));
   const dailyUsage = [...dailyMap.entries()]
-    .map(([date, usageKwh]) => ({
+    .map(([date, values]) => ({
       date,
-      usageKwh: Math.round(usageKwh * 100) / 100
+      usageKwh: Math.round(values.usageKwh * 100) / 100,
+      estimatedKwh: Math.round(values.estimatedKwh * 100) / 100
     }))
     .sort((a, b) => a.date.localeCompare(b.date));
 
@@ -172,16 +198,23 @@ async function calculatePeriodSummary(meterId, range) {
     ...range,
     dataPoints: readings.length,
     validPoints,
+    estimatedPoints,
+    effectiveDataPoints,
     totalUsage: Math.round(totalUsage * 100) / 100,
+    estimatedKwh: Math.round(estimatedKwh * 100) / 100,
+    estimateConfidence: estimatedKwh > 0 ? Math.round(estimateConfidenceTotal / estimatedKwh) : null,
     dailyUsage,
     hourlyUsage: hourlyUsage.map(item => ({
       ...item,
-      kwh: Math.round(item.kwh * 100) / 100
+      kwh: Math.round(item.kwh * 100) / 100,
+      estimatedKwh: Math.round(Number(item.estimatedKwh || 0) * 100) / 100
     })),
     rechargeCount,
     rechargeKwh: Math.round(rechargeKwh * 100) / 100,
     rechargeTimes,
     gapCount,
+    resolvedGapCount,
+    unresolvedGapCount,
     uncertainKwh: Math.round(uncertainKwh * 100) / 100,
     maxGapMinutes: Math.round(maxGapMinutes),
     remainingKwh: readings.length > 0
@@ -190,7 +223,8 @@ async function calculatePeriodSummary(meterId, range) {
     latestCollectedAt: readings.length > 0
       ? readings[readings.length - 1].collected_at
       : null,
-    coveragePercent
+    coveragePercent,
+    effectiveCoveragePercent
   };
 }
 
@@ -201,16 +235,16 @@ function validatePeriodSummary(summary) {
   if (!summary || summary.remainingKwh === null || !summary.latestCollectedAt) {
     return { valid: false, reason: '统计区间内没有可用读数' };
   }
-  if (summary.dataPoints < minDataPoints) {
+  if (Number(summary.effectiveDataPoints ?? summary.dataPoints) < minDataPoints) {
     return {
       valid: false,
-      reason: `有效采样不足：仅 ${summary.dataPoints} 条，至少需要 ${minDataPoints} 条`
+      reason: `有效采样不足：仅 ${summary.effectiveDataPoints ?? summary.dataPoints} 个有效时段，至少需要 ${minDataPoints} 个`
     };
   }
-  if (Number(summary.gapCount || 0) > 0) {
+  if (Number(summary.unresolvedGapCount || 0) > 0) {
     return {
       valid: false,
-      reason: `统计区间存在 ${summary.gapCount} 处长时间断档，约 ${summary.uncertainKwh || 0} 度无法可靠分配`
+      reason: `统计区间仍有 ${summary.unresolvedGapCount} 处断档无法补齐，约 ${summary.uncertainKwh || 0} 度无法可靠分配`
     };
   }
 

@@ -8,8 +8,23 @@ const Chart = lazy(() => import('./Chart'));
 interface ConversationItem {
   id: string;
   role: 'user' | 'assistant';
+  createdAt: number;
   text?: string;
   answer?: AssistantAnswer;
+}
+
+interface ConversationTurn {
+  id: string;
+  createdAt: number;
+  user?: ConversationItem;
+  assistant?: ConversationItem;
+}
+
+interface ElectricityAssistantProps {
+  initialBriefing?: AssistantBriefing;
+  onPinAnswer?: (answer: AssistantAnswer) => void;
+  onViewChart?: (answer: AssistantAnswer) => void;
+  pinnedHeadlines?: string[];
 }
 
 const DEFAULT_QUESTIONS = ['查看空调和热水器用电', '分析最近七天用电规律', '预计本月用多少？', '结合设备数据给我节电建议'];
@@ -40,10 +55,42 @@ function readConversation(): ConversationItem[] {
   try {
     const value = JSON.parse(window.localStorage.getItem(CONVERSATION_KEY) || '[]');
     if (!Array.isArray(value)) return [];
-    return value.filter(item => item && typeof item.id === 'string' && (item.role === 'user' || item.role === 'assistant')).slice(-MAX_SAVED_MESSAGES);
+    return value
+      .filter(item => item && typeof item.id === 'string' && (item.role === 'user' || item.role === 'assistant'))
+      .slice(-MAX_SAVED_MESSAGES)
+      .map((item, index) => ({ ...item, createdAt: Number(item.createdAt) || Date.now() - (value.length - index) * 1000 }));
   } catch {
     return [];
   }
+}
+
+function buildConversationTurns(items: ConversationItem[]): ConversationTurn[] {
+  const turns: ConversationTurn[] = [];
+  for (const item of items) {
+    if (item.role === 'user') {
+      turns.push({ id: item.id, createdAt: item.createdAt, user: item });
+      continue;
+    }
+    const pending = [...turns].reverse().find(turn => turn.user && !turn.assistant);
+    if (pending) pending.assistant = item;
+    else turns.push({ id: item.id, createdAt: item.createdAt, assistant: item });
+  }
+  return turns;
+}
+
+function conversationDay(value: number) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(new Date(value));
+}
+
+function conversationDayLabel(value: number) {
+  const today = conversationDay(Date.now());
+  const yesterday = conversationDay(Date.now() - 24 * 60 * 60 * 1000);
+  const current = conversationDay(value);
+  if (current === today) return '今天';
+  if (current === yesterday) return '昨天';
+  return current;
 }
 
 function canShowReminder(notification: AssistantNotification, remindersEnabled: boolean) {
@@ -140,23 +187,28 @@ function AssistantChart({ answer }: { answer: AssistantAnswer }) {
 }
 
 function AssistantBody({ text }: { text: string }) {
-  const cleaned = text.replace(/\*\*/g, '').trim();
+  const cleaned = text.replace(/\*\*/g, '').replace(/^#{1,4}\s*/gm, '').trim();
   const blocks = cleaned
-    .split(/\n{2,}|(?=(?:结论|数据证据|数据依据|依据|观察|分析|原因|可解释范围|建议|说明)[：:])/)
+    .split(/\n{2,}|(?=(?:结论|数据证据|数据依据|依据|观察|分析|原因|可解释范围|建议|限制|说明)[：:])/)
     .map(block => block.trim())
     .filter(Boolean);
 
   return (
     <div className="assistant-body">
       {blocks.map((block, index) => {
-        const section = block.match(/^(结论|数据证据|数据依据|依据|观察|分析|原因|可解释范围|建议|说明)[：:]\s*([\s\S]*)$/);
+        const section = block.match(/^(结论|数据证据|数据依据|依据|观察|分析|原因|可解释范围|建议|限制|说明)[：:]\s*([\s\S]*)$/);
         if (section) {
+          const items = section[2].split(/\n/).map(item => item.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
           return (
             <section className="assistant-body-section" key={`${section[1]}-${index}`}>
               <strong>{section[1]}</strong>
-              <p>{section[2]}</p>
+              {items.length > 1 ? <ul>{items.map(item => <li key={item}>{item}</li>)}</ul> : <p>{section[2]}</p>}
             </section>
           );
+        }
+        const listItems = block.split(/\n/).filter(line => /^[-*•]\s+/.test(line));
+        if (listItems.length > 1) {
+          return <ul key={index}>{listItems.map(item => <li key={item}>{item.replace(/^[-*•]\s+/, '')}</li>)}</ul>;
         }
         return <p key={index}>{block}</p>;
       })}
@@ -164,13 +216,24 @@ function AssistantBody({ text }: { text: string }) {
   );
 }
 
-function AnswerCard({ answer, onQuestion }: { answer: AssistantAnswer; onQuestion: (question: string) => void }) {
-  const modeLabel = answer.mode === 'ai' ? 'AI 分析' : answer.mode === 'prediction' ? '趋势预测' : '实时电表数据';
+function AnswerCard({ answer, onQuestion, onPin, onViewChart, isPinned }: {
+  answer: AssistantAnswer;
+  onQuestion: (question: string) => void;
+  onPin?: (answer: AssistantAnswer) => void;
+  onViewChart?: (answer: AssistantAnswer) => void;
+  isPinned?: boolean;
+}) {
+  const modeLabel = answer.intent === 'out_of_scope' ? '能力范围'
+    : answer.intent === 'clarification' ? '需要确认'
+      : answer.mode === 'ai' ? 'AI 分析'
+        : answer.mode === 'prediction' ? '趋势预测' : '实时电表数据';
+  const evidenceLabel = answer.mode === 'prediction' ? '预测依据' : '数据依据';
+  const canPin = answer.intent !== 'out_of_scope' && answer.intent !== 'clarification';
+  const canOpenChart = Boolean(onViewChart && chartIsRelevant(answer));
   return (
     <div className="assistant-answer">
       <div className="assistant-answer-card">
         <div className={`assistant-answer-mode is-${answer.mode}`}>{modeLabel}</div>
-        <div className="assistant-section-label">结论</div>
         <div className="assistant-answer-heading">{answer.headline}</div>
         {answer.metric && (
           <div className="assistant-metric">
@@ -181,19 +244,24 @@ function AnswerCard({ answer, onQuestion }: { answer: AssistantAnswer; onQuestio
         <AssistantChart answer={answer} />
         {answer.evidence && (
           <div className="assistant-evidence">
-            <div className="assistant-evidence-heading">判断依据</div>
+            <div className="assistant-evidence-heading">{evidenceLabel}</div>
             {answer.evidence.map(item => (
               <div key={item.label}><span>{item.label}</span><strong>{item.value}</strong></div>
             ))}
           </div>
         )}
-        <div className="assistant-section-label is-analysis">分析与建议</div>
         <AssistantBody text={answer.body} />
         <div className="assistant-source">
           <span>{answer.source}</span>
           {typeof answer.elapsedMs === 'number' && <span>用时 {(answer.elapsedMs / 1000).toFixed(1)} 秒</span>}
         </div>
         {answer.disclaimer && <div className="assistant-disclaimer">{answer.disclaimer}</div>}
+        {(canPin || canOpenChart) && (
+          <div className="assistant-answer-actions">
+            {canPin && onPin && <button type="button" onClick={() => onPin(answer)} disabled={isPinned}>{isPinned ? '已固定' : '固定到仪表盘'}</button>}
+            {canOpenChart && <button type="button" onClick={() => onViewChart?.(answer)}>查看对应图表</button>}
+          </div>
+        )}
       </div>
       {!!answer.quickReplies?.length && (
         <div className="assistant-quick-replies">
@@ -206,7 +274,7 @@ function AnswerCard({ answer, onQuestion }: { answer: AssistantAnswer; onQuestio
   );
 }
 
-export default function ElectricityAssistant({ initialBriefing }: { initialBriefing?: AssistantBriefing }) {
+export default function ElectricityAssistant({ initialBriefing, onPinAnswer, onViewChart, pinnedHeadlines = [] }: ElectricityAssistantProps) {
   const [briefing, setBriefing] = useState<AssistantBriefing | null>(initialBriefing || null);
   const [isOpen, setIsOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -221,9 +289,11 @@ export default function ElectricityAssistant({ initialBriefing }: { initialBrief
   const [streamingText, setStreamingText] = useState('');
   const [assistantPhase, setAssistantPhase] = useState('planning');
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [expandedTurnIds, setExpandedTurnIds] = useState<Set<string>>(() => new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const slowTimerRef = useRef<number | null>(null);
+  const turns = useMemo(() => buildConversationTurns(conversation), [conversation]);
 
   useEffect(() => {
     if (initialBriefing) {
@@ -311,7 +381,7 @@ export default function ElectricityAssistant({ initialBriefing }: { initialBrief
     setInput('');
     setIsOpen(true);
     if (appendUser) {
-      setConversation(items => [...items, { id: `u-${Date.now()}`, role: 'user', text: question }]);
+      setConversation(items => [...items, { id: `u-${Date.now()}`, role: 'user', text: question, createdAt: Date.now() }]);
     }
     setIsSending(true);
     slowTimerRef.current = window.setTimeout(() => setIsSlow(true), 8000);
@@ -348,7 +418,7 @@ export default function ElectricityAssistant({ initialBriefing }: { initialBrief
         }, 60_000);
       }
       if (!completedAnswer) throw new Error('AI 返回内容不完整');
-      setConversation(items => [...items, { id: `a-${Date.now()}`, role: 'assistant', answer: completedAnswer as AssistantAnswer }]);
+      setConversation(items => [...items, { id: `a-${Date.now()}`, role: 'assistant', answer: completedAnswer as AssistantAnswer, createdAt: Date.now() }]);
       setLastFailedQuestion('');
     } catch (requestError) {
       setError(formatErrorMessage(requestError));
@@ -374,6 +444,18 @@ export default function ElectricityAssistant({ initialBriefing }: { initialBrief
   };
 
   const initialQuestions = briefing?.quickReplies || DEFAULT_QUESTIONS;
+  const toggleTurn = (turnId: string) => {
+    setExpandedTurnIds(current => {
+      const next = new Set(current);
+      if (next.has(turnId)) next.delete(turnId);
+      else next.add(turnId);
+      return next;
+    });
+  };
+  const handleViewChart = (answer: AssistantAnswer) => {
+    onViewChart?.(answer);
+    setIsOpen(false);
+  };
 
   return (
     <div className={`electricity-assistant ${isOpen ? 'is-open' : ''}`}>
@@ -432,14 +514,46 @@ export default function ElectricityAssistant({ initialBriefing }: { initialBrief
                     </div>
                   </div>
                 )}
-                {conversation.map(item => item.role === 'user' ? (
-                  <div key={item.id} className="assistant-user-message">{item.text}</div>
-                ) : item.answer ? (
-                  <div key={item.id} className="assistant-response-row">
-                    <img src={bubuIcon} alt="" />
-                    <AnswerCard answer={item.answer} onQuestion={question => void sendQuestion(question)} />
-                  </div>
-                ) : null)}
+                {turns.map((turn, index) => {
+                  const previousDay = index > 0 ? conversationDay(turns[index - 1].createdAt) : null;
+                  const currentDay = conversationDay(turn.createdAt);
+                  const isLatest = index === turns.length - 1;
+                  const isExpanded = isLatest || expandedTurnIds.has(turn.id) || !turn.assistant?.answer;
+                  const answer = turn.assistant?.answer;
+                  return (
+                    <React.Fragment key={turn.id}>
+                      {currentDay !== previousDay && <div className="assistant-day-divider"><span>{conversationDayLabel(turn.createdAt)}</span></div>}
+                      <section className={`assistant-turn ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}>
+                        {!isExpanded && answer ? (
+                          <button type="button" className="assistant-turn-summary" onClick={() => toggleTurn(turn.id)} aria-expanded="false">
+                            <span>{turn.user?.text || '历史回答'}</span>
+                            <strong>{answer.headline}</strong>
+                            <small>展开这一轮</small>
+                          </button>
+                        ) : (
+                          <>
+                            {!isLatest && answer && (
+                              <button type="button" className="assistant-turn-collapse" onClick={() => toggleTurn(turn.id)}>收起这一轮</button>
+                            )}
+                            {turn.user && <div className="assistant-user-message">{turn.user.text}</div>}
+                            {answer && (
+                              <div className="assistant-response-row">
+                                <img src={bubuIcon} alt="" />
+                                <AnswerCard
+                                  answer={answer}
+                                  onQuestion={question => void sendQuestion(question)}
+                                  onPin={onPinAnswer}
+                                  onViewChart={handleViewChart}
+                                  isPinned={pinnedHeadlines.includes(answer.headline)}
+                                />
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </section>
+                    </React.Fragment>
+                  );
+                })}
                 {streamingText && (
                   <div className="assistant-response-row is-streaming" aria-live="polite">
                     <img src={bubuIcon} alt="" />

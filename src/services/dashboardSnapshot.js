@@ -87,15 +87,19 @@ function buildOverview(context, earliestData, recentCrawlResults, monthlyTrend, 
       today_data_complete: Boolean(context.dataComplete),
       data_stale: dataAgeMinutes === null || dataAgeMinutes > 30,
       gap_count: Number(context.todayGapCount || 0),
+      unresolved_gap_count: Number(context.todayUnresolvedGapCount || 0),
+      estimated_kwh: Number(context.todayEstimatedKwh || 0),
       uncertain_kwh: Number(context.todayUncertainKwh || 0),
       period_gap_count: Number(context.monthGapCount || 0),
+      period_unresolved_gap_count: Number(context.monthUnresolvedGapCount || 0),
+      period_estimated_kwh: Number(context.monthEstimatedKwh || 0),
       period_uncertain_kwh: Number(context.monthUncertainKwh || 0),
       week_data_complete: Boolean(earliestData?.collected_at
         && new Date(earliestData.collected_at) <= new Date(now.getTime() - 7 * DAY_MS)
-        && Number(context.weekGapCount || 0) === 0),
+        && Number(context.weekUnresolvedGapCount || 0) === 0),
       month_data_complete: Boolean(earliestData?.collected_at
         && new Date(earliestData.collected_at) <= monthStart
-        && Number(context.monthGapCount || 0) === 0),
+        && Number(context.monthUnresolvedGapCount || 0) === 0),
       week_actual_start: actualWeekStart.toISOString(),
       month_actual_start: actualMonthStart.toISOString()
     }
@@ -132,6 +136,8 @@ function buildThirtyDays(context) {
       used_kwh: item.usageKwh,
       complete: item.complete,
       uncertain_kwh: item.uncertainKwh,
+      estimated_kwh: item.estimatedKwh,
+      estimate_confidence: item.estimateConfidence,
       gap_count: item.gapCount,
       prev_day_used_kwh: previous,
       vs_prev_day: index ? percentageChange(item.usageKwh, previous) : null,
@@ -141,6 +147,7 @@ function buildThirtyDays(context) {
 }
 
 function buildMonthly(monthlyBuckets, deviceMonthly, now) {
+  const bucketByMonth = Object.fromEntries(monthlyBuckets.map(item => [item.key, item]));
   const usageByMonth = Object.fromEntries(monthlyBuckets.map(item => [item.key, Number(item.used_kwh || 0)]));
   const beijingNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
   const months = Array.from({ length: 12 }, (_, index) => {
@@ -153,6 +160,8 @@ function buildMonthly(monthlyBuckets, deviceMonthly, now) {
     return {
       month,
       used_kwh: usage,
+      estimated_kwh: round(bucketByMonth[month]?.estimated_kwh),
+      estimate_confidence: bucketByMonth[month]?.estimate_confidence ?? null,
       prev_month_used_kwh: previous,
       vs_prev_month: index ? percentageChange(usage, previous) : null,
       device_breakdown: withOther(deviceMonthly.get(month), usage)

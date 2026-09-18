@@ -73,6 +73,9 @@ function statsFromHourlyBuckets(buckets, startDate, endDate) {
     dataPoints: selected.length,
     validPoints: selected.reduce((sum, bucket) => sum + Number(bucket.valid_interval_count || 0), 0),
     gapCount: selected.reduce((sum, bucket) => sum + Number(bucket.gap_count || 0), 0),
+    resolvedGapCount: selected.reduce((sum, bucket) => sum + Number(bucket.resolved_gap_count || 0), 0),
+    unresolvedGapCount: selected.reduce((sum, bucket) => sum + Number(bucket.unresolved_gap_count || 0), 0),
+    estimatedKwh: round(selected.reduce((sum, bucket) => sum + Number(bucket.estimated_kwh || 0), 0)),
     uncertainKwh: round(selected.reduce((sum, bucket) => sum + Number(bucket.uncertain_kwh || 0), 0))
   };
 }
@@ -87,10 +90,13 @@ function dailyUsageFromHourlyBuckets(buckets, todayStart, daysCount = 8) {
   const quality = new Map();
   for (const bucket of buckets) {
     totals.set(bucket.key, (totals.get(bucket.key) || 0) + Number(bucket.used_kwh || 0));
-    const current = quality.get(bucket.key) || { validIntervals: 0, gapCount: 0, uncertainKwh: 0 };
+    const current = quality.get(bucket.key) || { validIntervals: 0, gapCount: 0, unresolvedGapCount: 0, uncertainKwh: 0, estimatedKwh: 0, confidenceTotal: 0 };
     current.validIntervals += Number(bucket.valid_interval_count || 0);
     current.gapCount += Number(bucket.gap_count || 0);
+    current.unresolvedGapCount += Number(bucket.unresolved_gap_count || 0);
     current.uncertainKwh += Number(bucket.uncertain_kwh || 0);
+    current.estimatedKwh += Number(bucket.estimated_kwh || 0);
+    current.confidenceTotal += Number(bucket.estimated_kwh || 0) * Number(bucket.estimate_confidence || 0);
     quality.set(bucket.key, current);
   }
   const expectedDailyIntervals = Math.floor((24 * 60) / expectedIntervalMinutes());
@@ -98,14 +104,17 @@ function dailyUsageFromHourlyBuckets(buckets, todayStart, daysCount = 8) {
     const date = new Date(todayStart.getTime() - (daysCount - 1 - index) * DAY_MS);
     const beijingDate = new Date(date.getTime() + 8 * 60 * 60 * 1000);
     const key = beijingDate.toISOString().slice(0, 10);
-    const dayQuality = quality.get(key) || { validIntervals: 0, gapCount: 0, uncertainKwh: 0 };
+    const dayQuality = quality.get(key) || { validIntervals: 0, gapCount: 0, unresolvedGapCount: 0, uncertainKwh: 0, estimatedKwh: 0, confidenceTotal: 0 };
     return {
       date: key,
       usageKwh: round(totals.get(key)),
       dayOfWeek: beijingDate.getUTCDay(),
-      complete: dayQuality.gapCount === 0 && dayQuality.validIntervals >= expectedDailyIntervals * 0.8,
+      complete: dayQuality.unresolvedGapCount === 0 && (dayQuality.validIntervals >= expectedDailyIntervals * 0.8 || dayQuality.estimatedKwh > 0),
       gapCount: dayQuality.gapCount,
-      uncertainKwh: round(dayQuality.uncertainKwh)
+      unresolvedGapCount: dayQuality.unresolvedGapCount,
+      uncertainKwh: round(dayQuality.uncertainKwh),
+      estimatedKwh: round(dayQuality.estimatedKwh),
+      estimateConfidence: dayQuality.estimatedKwh > 0 ? Math.round(dayQuality.confidenceTotal / dayQuality.estimatedKwh) : null
     };
   });
 }
@@ -276,11 +285,15 @@ async function loadContext(now = new Date()) {
     yesterdayUsage: round(yesterdayStats.totalUsage),
     weekUsage: round(weekStats.totalUsage),
     weekGapCount: weekStats.gapCount,
+    weekUnresolvedGapCount: weekStats.unresolvedGapCount,
+    weekEstimatedKwh: weekStats.estimatedKwh,
     weekUncertainKwh: weekStats.uncertainKwh,
     previousWeekUsage: round(previousWeekStats.totalUsage),
     previousWeekSameUsage: round(previousWeekSameStats.totalUsage),
     monthUsage: round(monthStats.totalUsage),
     monthGapCount: monthStats.gapCount,
+    monthUnresolvedGapCount: monthStats.unresolvedGapCount,
+    monthEstimatedKwh: monthStats.estimatedKwh,
     monthUncertainKwh: monthStats.uncertainKwh,
     previousMonthUsage: round(previousMonthStats.totalUsage),
     previousMonthSameUsage: round(previousMonthSameStats.totalUsage),
@@ -288,6 +301,8 @@ async function loadContext(now = new Date()) {
     projectedTodayUsage: elapsedHours >= 3 && todayStats.dataPoints >= 2 ? paceProjection : null,
     todayDataPoints: todayStats.dataPoints,
     todayGapCount: todayStats.gapCount,
+    todayUnresolvedGapCount: todayStats.unresolvedGapCount,
+    todayEstimatedKwh: todayStats.estimatedKwh,
     todayUncertainKwh: todayStats.uncertainKwh,
     todayHourly,
     yesterdayHourly,
@@ -306,7 +321,7 @@ async function loadContext(now = new Date()) {
     deviceEnergy,
     dashboard,
     dataComplete: Boolean(todayStats.dataPoints >= 2
-      && todayStats.gapCount === 0
+      && todayStats.unresolvedGapCount === 0
       && latestCollectedAt
       && now.getTime() - new Date(latestCollectedAt).getTime() <= 30 * 60 * 1000)
   };
@@ -453,14 +468,70 @@ function validateQueryPlan(candidate, fallback) {
   return { ...plan, intent: planToIntent(plan) };
 }
 
+const NON_CONTEXTUAL_ACTIONS = new Set(['out_of_scope', 'clarify']);
+
+function isContextualPlan(plan) {
+  return Boolean(plan && typeof plan === 'object' && !NON_CONTEXTUAL_ACTIONS.has(plan.action) &&
+    Array.isArray(plan.entities) && plan.timeRange && typeof plan.timeRange.kind === 'string');
+}
+
+function chineseNumber(value) {
+  if (/^\d+$/.test(value)) return Number(value);
+  const digits = { '零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+  if (value === '十') return 10;
+  if (value.includes('十')) {
+    const [tens, units] = value.split('十');
+    return (tens ? digits[tens] : 1) * 10 + (units ? digits[units] : 0);
+  }
+  return digits[value] ?? null;
+}
+
+function rollingRangeFromMessage(message) {
+  if (/最近一年|过去一年/.test(message)) return { kind: 'rolling_months', months: 12 };
+  const months = message.match(/(?:过去|最近|近)\s*([零一二两三四五六七八九十\d]+)\s*个?月/);
+  if (months) {
+    const count = chineseNumber(months[1]);
+    if (count) return { kind: 'rolling_months', months: Math.min(count, 12) };
+  }
+  const days = message.match(/(?:过去|最近|近)\s*([零一二两三四五六七八九十\d]+)\s*天/);
+  if (days) {
+    const count = chineseNumber(days[1]);
+    if (count) return { kind: 'rolling_days', days: Math.min(count, 90) };
+  }
+  if (/最近一周|近一周|过去一周/.test(message)) return { kind: 'rolling_days', days: 7 };
+  return null;
+}
+
+function explicitSlotSignals(message) {
+  const rollingRange = rollingRangeFromMessage(message);
+  return {
+    entity: /空调|热水器|热水|其他电器|其它电器|全部设备|所有设备|米家|设备|电器|全屋|总用电|总电表/.test(message),
+    timeRange: Boolean(rollingRange || /今天|今日|当天|现在|当前|昨天|昨日|本周|这周|上周|本月|这个月|当月|月底|上月|上个月/.test(message)),
+    metric: /用电|电量|耗电|耗能|几度|余额|剩余|续航|电费|费用|多少钱|成本|峰值|最高|最多|高峰|更新|同步|新鲜度|数据状态|完整|趋势|规律|走势/.test(message),
+    action: /查看|查询|多少|几度|比较|对比|相比|差多少|高多少|低多少|为什么|原因|解释|异常|变高|变多|突然|节电|省电|建议|优化|预计|预测|会用多少|什么时候用完|还能用多久|分析|总结|设置.*提醒|提醒我/.test(message)
+  };
+}
+
+function contextualPlanFromHistory(conversation) {
+  const priorPlan = [...conversation].reverse().find(item => item.role === 'assistant' && isContextualPlan(item.plan))?.plan;
+  if (priorPlan) return priorPlan;
+  const lastUser = [...conversation].reverse().find(item => item.role === 'user' && item.content)?.content;
+  if (!lastUser) return null;
+  const derived = buildQueryPlan(lastUser, []);
+  return isContextualPlan(derived) ? derived : null;
+}
+
 function buildQueryPlan(message, history = []) {
   const normalized = String(message || '').trim();
   const lower = normalized.toLowerCase();
   const conversation = normalizeConversationHistory(history);
-  const lastAssistantPlan = [...conversation].reverse().find(item => item.role === 'assistant' && item.plan)?.plan;
-  const lastUser = [...conversation].reverse().find(item => item.role === 'user' && item.content)?.content;
-  const inherited = lastAssistantPlan || (lastUser ? buildQueryPlan(lastUser, []) : null);
-  const isFollowUp = /^(那|那么|换成|改成|再看|还有|以及|和|对比一下|比较一下)/.test(normalized) || normalized.length <= 8;
+  const inherited = contextualPlanFromHistory(conversation);
+  const explicit = explicitSlotSignals(normalized);
+  const explicitSlotCount = Object.values(explicit).filter(Boolean).length;
+  const isFollowUp = /^(那|那么|换成|改成|再看|还有|以及|和|对比一下|比较一下)/.test(normalized) ||
+    /^(为什么(?:会)?(?:变高|变多|这样)?|怎么会|高吗|异常吗)[？?]?$/.test(normalized) ||
+    (normalized.length <= 8 && explicitSlotCount <= 1 && /呢[？?]?$/.test(normalized));
+  const shouldInherit = Boolean(inherited && isFollowUp);
   const hasPowerContext = /用电|电量|电费|电价|电表|耗电|耗能|功率|千瓦|kwh|度电|节电|省电|余额|剩余电|续航|高峰|峰值|充电|空调|热水器|米家|设备|电器/.test(lower);
   const externalDomain = /天气|气温|下雨|降雨|刮风|台风|空气质量|穿什么|新闻|股票|基金|汇率|彩票|足球|篮球|比赛|电影|音乐|菜谱|快递|路线|导航|翻译|写.*代码|编程/.test(normalized);
   const plan = {
@@ -471,17 +542,27 @@ function buildQueryPlan(message, history = []) {
     timeRange: { kind: 'today' },
     compareWith: null,
     needsAI: false,
-    confidence: 0.54
+    confidence: 0.54,
+    context: { mode: shouldInherit ? 'inherit' : 'reset', inheritedSlots: [] }
   };
 
-  if (isFollowUp && inherited) {
+  if (shouldInherit) {
     Object.assign(plan, inherited, {
       entities: [...(inherited.entities || ['total'])],
-      timeRange: { ...(inherited.timeRange || { kind: 'today' }) }
+      timeRange: { ...(inherited.timeRange || { kind: 'today' }) },
+      context: {
+        mode: 'inherit',
+        inheritedSlots: [
+          ...(!explicit.entity ? ['entities'] : []),
+          ...(!explicit.timeRange ? ['timeRange'] : []),
+          ...(!explicit.metric ? ['metric'] : []),
+          ...(!explicit.action ? ['action'] : [])
+        ]
+      }
     });
   }
   if (externalDomain && !hasPowerContext && !/省|节约|耗/.test(normalized)) {
-    return { ...plan, action: 'out_of_scope', confidence: 0.99, intent: 'out_of_scope' };
+    return { ...plan, action: 'out_of_scope', confidence: 0.99, intent: 'out_of_scope', context: { mode: 'reset', inheritedSlots: [] } };
   }
 
   if (/空调/.test(normalized)) plan.entities = ['air_conditioner'];
@@ -490,9 +571,8 @@ function buildQueryPlan(message, history = []) {
   else if (/全部设备|所有设备|米家|设备|电器/.test(normalized)) plan.entities = ['air_conditioner', 'water_heater', 'other'];
   else if (/全屋|总用电|总电表/.test(normalized)) plan.entities = ['total'];
 
-  if (/过去\s*12\s*个?月|近\s*12\s*个?月|最近一年|过去一年/.test(normalized)) plan.timeRange = { kind: 'rolling_months', months: 12 };
-  else if (/近\s*30\s*天|最近\s*30\s*天|过去\s*30\s*天/.test(normalized)) plan.timeRange = { kind: 'rolling_days', days: 30 };
-  else if (/最近一周|近一周|近\s*7\s*天|最近\s*7\s*天|过去一周/.test(normalized)) plan.timeRange = { kind: 'rolling_days', days: 7 };
+  const rollingRange = rollingRangeFromMessage(normalized);
+  if (rollingRange) plan.timeRange = rollingRange;
   else if (/上个月|上月/.test(normalized)) plan.timeRange = { kind: 'last_month' };
   else if (/本月|这个月|当月|月底|本月底/.test(normalized)) plan.timeRange = { kind: 'this_month' };
   else if (/上周/.test(normalized) && !/本周.*上周|这周.*上周/.test(normalized)) plan.timeRange = { kind: 'last_week' };
@@ -532,10 +612,10 @@ function buildQueryPlan(message, history = []) {
   }
   plan.needsAI = ['explain', 'recommend', 'trend'].includes(plan.action) || /解释|原因|为什么/.test(normalized);
   if (!normalized) plan.action = 'clarify';
-  if (!hasPowerContext && !inherited && plan.action === 'query' && plan.metric === 'usage' && !/用了多少|用多少|耗了多少|消耗多少|几度/.test(normalized)) {
+  if (!hasPowerContext && !shouldInherit && plan.action === 'query' && plan.metric === 'usage' && !/用了多少|用多少|耗了多少|消耗多少|几度/.test(normalized)) {
     plan.action = 'clarify';
   }
-  plan.confidence = scoreQueryPlan(plan, { normalized, hasPowerContext, inherited });
+  plan.confidence = scoreQueryPlan(plan, { normalized, hasPowerContext, inherited: shouldInherit ? inherited : null });
   plan.intent = planToIntent(plan);
   return plan;
 }
@@ -1323,7 +1403,7 @@ async function askConfiguredModel(message, context, requestedModel, options = {}
   const startedAt = Date.now();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const systemPrompt = options.systemPrompt || '你是家庭用电助手布布，负责分析和表达，不负责猜测或计算原始数值。只回答与当前家庭用电数据有关的问题。输出必须是简洁纯文本并严格分成四段，每段依次以“结论：”“数据依据：”“可解释范围：”“建议：”开头，不要使用 Markdown。比较尚未结束的本周与上周时，必须使用上周相同进度数据 previousWeekSameUsage，不能拿本周累计与上周整周比较。只有 deviceEnergy.configured 为 true 时才可以引用具体设备；空调和热水器来自米家日用电数据，其他电器是全屋总表减去两台设备后的估算值，必须明确区分实测与估算。不得修改输入数值，不得猜测输入中没有的设备状态、运行时长或原因。不得输出自我纠正、反问、推理过程或前后矛盾的表述。数据不足时要明确说明。';
+    const systemPrompt = options.systemPrompt || '你是家庭用电助手布布，负责分析和表达，不负责猜测或计算原始数值。只回答与当前家庭用电数据有关的问题。先直接回答用户真正问的内容，再按问题复杂度自由组织一到四个简短段落；只有确有必要时才使用“观察：”“原因：”“建议：”“限制：”等小标题，不要为了统一格式强行凑段落，也不要使用 Markdown 标题。比较尚未结束的本周与上周时，必须使用上周相同进度数据 previousWeekSameUsage，不能拿本周累计与上周整周比较。只有 deviceEnergy.configured 为 true 时才可以引用具体设备；空调和热水器来自米家日用电数据，其他电器是全屋总表减去两台设备后的估算值，必须明确区分实测与估算。不得修改输入数值，不得猜测输入中没有的设备状态、运行时长或原因。不得输出自我纠正、反问、推理过程或前后矛盾的表述。数据不足时要明确说明，全文控制在 220 字以内。';
     const userContent = options.userContent || `用户问题：${message}\n可用的结构化数据：${JSON.stringify(options.factSheet || {
       queryPlan: options.queryPlan,
       remainingKwh: context.remainingKwh,
@@ -1483,11 +1563,8 @@ function hasGroundedNumbers(text, factSheet) {
 
 function isUsableAIText(text, factSheet) {
   const normalized = String(text || '').trim();
-  const sections = ['结论：', '数据依据：', '可解释范围：', '建议：'];
-  const positions = sections.map(section => normalized.indexOf(section));
-  return normalized.length >= 40 &&
-    positions.every(position => position >= 0) &&
-    positions.every((position, index) => index === 0 || position > positions[index - 1]) &&
+  return normalized.length >= 32 &&
+    normalized.length <= 800 &&
     /[。！？.!?）)】]$/.test(normalized) &&
     hasGroundedNumbers(normalized, factSheet);
 }
@@ -1611,6 +1688,10 @@ async function answerQuestion(message, options = {}) {
   const factSheet = toolFactSheet(plan, toolResults, context);
   const deterministic = buildPlanDrivenAnswer(plan, context);
   if (needsAIAnalysis(message, plan)) {
+    // Independent questions should not carry unrelated prose into the model.
+    // Only ellipsis-style follow-ups receive the minimum recent history needed
+    // to resolve references such as “为什么” or “那热水器呢”.
+    const modelHistory = plan.context?.mode === 'inherit' ? history.slice(-4) : [];
     const providers = configuredAIProviders();
     const primaryProvider = providers[0];
     const fallbackProvider = providers[1];
@@ -1623,7 +1704,7 @@ async function answerQuestion(message, options = {}) {
       onDelta,
       provider: primaryProvider,
       queryPlan: plan,
-      history,
+      history: modelHistory,
       factSheet
     });
     if (!isUsableAIText(completion.text, factSheet) && (completion.retryable || fallbackProvider)) {
@@ -1640,7 +1721,7 @@ async function answerQuestion(message, options = {}) {
           onDelta,
           provider: retryProvider,
           queryPlan: plan,
-          history,
+          history: modelHistory,
           factSheet
         }
       );

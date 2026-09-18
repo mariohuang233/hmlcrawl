@@ -719,8 +719,8 @@ router.get('/overview', cacheMiddleware('overview', 60000), asyncHandler(async (
     const dataStartDate = earliestData ? earliestData.collected_at : null;
     
     // 判断数据是否完整
-    const weekDataComplete = dataStartDate ? dataStartDate <= weekStart && Number(weekStats.gapCount || 0) === 0 : false;
-    const monthDataComplete = dataStartDate ? dataStartDate <= monthStart && Number(monthStats.gapCount || 0) === 0 : false;
+    const weekDataComplete = dataStartDate ? dataStartDate <= weekStart && Number(weekStats.unresolvedGapCount || 0) === 0 : false;
+    const monthDataComplete = dataStartDate ? dataStartDate <= monthStart && Number(monthStats.unresolvedGapCount || 0) === 0 : false;
 
     // 计算本月预计费用（智能预测）
     const monthPrediction = calculateMonthCostPrediction(monthStats, now, monthStart);
@@ -766,11 +766,15 @@ router.get('/overview', cacheMiddleware('overview', 60000), asyncHandler(async (
       predicted_depletion: prediction,
       data_coverage: {
         earliest_data: dataStartDate,
-        today_data_complete: dataAgeMinutes !== null && dataAgeMinutes <= 30 && Number(todayStats.gapCount || 0) === 0,
+        today_data_complete: dataAgeMinutes !== null && dataAgeMinutes <= 30 && Number(todayStats.unresolvedGapCount || 0) === 0,
         data_stale: dataAgeMinutes === null || dataAgeMinutes > 30,
         gap_count: Number(todayStats.gapCount || 0),
+        unresolved_gap_count: Number(todayStats.unresolvedGapCount || 0),
+        estimated_kwh: Number(todayStats.estimatedKwh || 0),
         uncertain_kwh: Number(todayStats.uncertainKwh || 0),
         period_gap_count: Number(monthStats.gapCount || 0),
+        period_unresolved_gap_count: Number(monthStats.unresolvedGapCount || 0),
+        period_estimated_kwh: Number(monthStats.estimatedKwh || 0),
         period_uncertain_kwh: Number(monthStats.uncertainKwh || 0),
         week_data_complete: weekDataComplete,
         month_data_complete: monthDataComplete,
@@ -915,9 +919,12 @@ router.get('/trend/30d', cacheMiddleware('30d', 300000), asyncHandler(async (req
       result.push({
         date: dateStr,
         used_kwh: usage,
-        complete: dailyQuality[dateStr]?.complete !== false && Number(dailyQuality[dateStr]?.interval_count || 0) >= 115,
+        complete: Number(dailyQuality[dateStr]?.unresolved_gap_count || 0) === 0
+          && (Number(dailyQuality[dateStr]?.interval_count || 0) >= 115 || Number(dailyQuality[dateStr]?.estimated_kwh || 0) > 0),
         uncertain_kwh: Number(dailyQuality[dateStr]?.uncertain_kwh || 0),
         gap_count: Number(dailyQuality[dateStr]?.gap_count || 0),
+        estimated_kwh: Number(dailyQuality[dateStr]?.estimated_kwh || 0),
+        estimate_confidence: dailyQuality[dateStr]?.estimate_confidence ?? null,
         prev_day_used_kwh: Math.round(prevUsage * 100) / 100,
         vs_prev_day: prevDateStr ? calculatePercentageChange(usage, prevUsage) : null
       });
@@ -945,6 +952,7 @@ router.get('/trend/monthly', cacheMiddleware('monthly', 600000), asyncHandler(as
       getDeviceMonthlyMap(startDate, endDate)
     ]);
     const monthlyUsage = Object.fromEntries(monthlyBuckets.map(item => [item.key, Number(item.used_kwh || 0)]));
+    const monthlyQuality = Object.fromEntries(monthlyBuckets.map(item => [item.key, item]));
     
     // 无论某月是否有采集记录，都稳定返回连续 12 个月，避免前端出现空坐标轴或缺月。
     const sortedMonths = Array.from({ length: 12 }, (_, index) => {
@@ -963,6 +971,8 @@ router.get('/trend/monthly', cacheMiddleware('monthly', 600000), asyncHandler(as
       return {
         month,
         used_kwh: usage,
+        estimated_kwh: Number(monthlyQuality[month]?.estimated_kwh || 0),
+        estimate_confidence: monthlyQuality[month]?.estimate_confidence ?? null,
         prev_month_used_kwh: Math.round(prevUsage * 100) / 100,
         vs_prev_month: prevMonth ? calculatePercentageChange(usage, prevUsage) : null
       };
@@ -1358,6 +1368,8 @@ function usageStatsFromHourlyBuckets(buckets, startDate, endDate) {
   const endMs = endDate.getTime();
   let totalUsage = 0;
   let gapCount = 0;
+  let unresolvedGapCount = 0;
+  let estimatedKwh = 0;
   let uncertainKwh = 0;
   for (const bucket of buckets) {
     const hour = String(Number(bucket.hour || 0)).padStart(2, '0');
@@ -1365,12 +1377,16 @@ function usageStatsFromHourlyBuckets(buckets, startDate, endDate) {
     if (bucketMs >= startMs && bucketMs <= endMs) {
       totalUsage += Number(bucket.used_kwh || 0);
       gapCount += Number(bucket.gap_count || 0);
+      unresolvedGapCount += Number(bucket.unresolved_gap_count || 0);
+      estimatedKwh += Number(bucket.estimated_kwh || 0);
       uncertainKwh += Number(bucket.uncertain_kwh || 0);
     }
   }
   return {
     totalUsage: Math.round(totalUsage * 100) / 100,
     gapCount,
+    unresolvedGapCount,
+    estimatedKwh: Math.round(estimatedKwh * 100) / 100,
     uncertainKwh: Math.round(uncertainKwh * 100) / 100
   };
 }

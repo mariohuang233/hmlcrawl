@@ -225,6 +225,16 @@ function deviceReportLines(breakdown, totalUsage) {
   ];
 }
 
+function dataQualityLines(summary) {
+  if (Number(summary.estimatedKwh || 0) <= 0) return [];
+  return [
+    '',
+    '🧩 数据补全',
+    `本期有 ${Number(summary.resolvedGapCount || 0)} 处采集空缺，已按历史相似时段估算并分摊 ${formatKwh(summary.estimatedKwh)} 度。`,
+    `估算平均置信度 ${Number(summary.estimateConfidence || 0)}%，实采完整率 ${Number(summary.coveragePercent || 0)}%，补全后 ${Number(summary.effectiveCoveragePercent || 0)}%。`
+  ];
+}
+
 function buildWeeklyMessage(current, previous) {
   const dayCount = 7;
   const comparison = comparisonText(current.totalUsage, previous.totalUsage);
@@ -243,6 +253,7 @@ function buildWeeklyMessage(current, previous) {
       `本周共用电 ${formatKwh(current.totalUsage)} 度，日均 ${formatKwh(estimate.dailyAverage)} 度，`,
       `${comparison.sentence}。`,
       ...deviceReportLines(current.deviceBreakdown, current.totalUsage),
+      ...dataQualityLines(current),
       '',
       '📈 本周概览',
       `最高：${extremes.max.date}，${formatKwh(extremes.max.usageKwh)} 度`,
@@ -259,7 +270,9 @@ function buildWeeklyMessage(current, previous) {
       '💡 本周观察',
       insight,
       '',
-      `数据完整率：${current.coveragePercent}%`,
+      Number(current.estimatedKwh || 0) > 0
+        ? `数据完整率：实采 ${current.coveragePercent}%，补全后 ${current.effectiveCoveragePercent}%`
+        : `数据完整率：${current.coveragePercent}%`,
       `最新采集：${current.latestCollectedAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`,
       dashboardUrl
         ? `👉 [查看详情](${dashboardUrl}) ｜ [立即充值](${rechargeUrl})`
@@ -291,7 +304,8 @@ function buildMonthlyMessage(current, previous) {
   const lines = [
     `本月共用电 ${formatKwh(current.totalUsage)} 度，日均 ${formatKwh(estimate.dailyAverage)} 度，`,
     `${comparison.sentence}。`,
-    ...deviceReportLines(current.deviceBreakdown, current.totalUsage)
+    ...deviceReportLines(current.deviceBreakdown, current.totalUsage),
+    ...dataQualityLines(current)
   ];
   if (costLine) lines.push(costLine);
   lines.push(
@@ -312,7 +326,9 @@ function buildMonthlyMessage(current, previous) {
     '💡 月度建议',
     insight,
     '',
-    `数据完整率：${current.coveragePercent}%`,
+    Number(current.estimatedKwh || 0) > 0
+      ? `数据完整率：实采 ${current.coveragePercent}%，补全后 ${current.effectiveCoveragePercent}%`
+      : `数据完整率：${current.coveragePercent}%`,
     `统计区间：${formatChineseDate(current.start, true)}—${formatChineseDate(current.end, true)}`,
     dashboardUrl
       ? `👉 [查看完整趋势](${dashboardUrl}) ｜ [立即充值](${rechargeUrl})`

@@ -17,6 +17,8 @@ interface DailyData {
   complete?: boolean;
   uncertain_kwh?: number;
   gap_count?: number;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 interface DailyTrendProps {
@@ -109,6 +111,7 @@ const DailyTrend: React.FC<DailyTrendProps> = ({ isMobile = false, refreshKey = 
               <span>总用电</span><strong style="color:${colors.textStrong}">${dataItem.used_kwh} kWh</strong>
             </div>
             ${dataItem.complete === false ? `<div style="margin-bottom:5px;color:${colors.accent}">数据不完整，仅显示已确认用量${dataItem.uncertain_kwh ? `；另有 ${dataItem.uncertain_kwh} kWh 无法分配` : ''}</div>` : ''}
+            ${Number(dataItem.estimated_kwh || 0) > 0 ? `<div style="margin-bottom:5px;color:${colors.muted}">其中 ${dataItem.estimated_kwh} kWh 为缺口估算${dataItem.estimate_confidence ? `（置信度 ${dataItem.estimate_confidence}%）` : ''}</div>` : ''}
             ${deviceTooltipRows(dataItem.device_breakdown)}
             ${comparisonHtml}
           </div>

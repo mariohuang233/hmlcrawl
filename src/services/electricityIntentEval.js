@@ -25,6 +25,7 @@ module.exports = [
   ['本月电费是多少', {}, { action: 'query', metric: 'cost', entity: 'total', range: 'this_month' }],
   ['上个月用了多少电？', {}, { action: 'query', metric: 'usage', entity: 'total', range: 'last_month' }],
   ['最近7天全屋用电趋势', {}, { action: 'trend', metric: 'trend', entity: 'total', range: 'rolling_days' }],
+  ['最近七天全屋用电趋势', {}, { action: 'trend', metric: 'trend', entity: 'total', range: 'rolling_days' }],
   ['近30天用电规律', {}, { action: 'trend', metric: 'trend', entity: 'total', range: 'rolling_days' }],
   ['过去12个月趋势', {}, { action: 'trend', metric: 'trend', entity: 'total', range: 'rolling_months' }],
   ['今天和昨天用电差多少', {}, { action: 'compare', metric: 'usage', entity: 'total', range: 'today', compareWith: 'yesterday_same_time' }],
@@ -56,5 +57,6 @@ module.exports = [
   ['那热水器呢？', { history: [{ role: 'assistant', content: '空调今天用了 1.2 度', plan: todayAirConditionerPlan }] }, { action: 'query', metric: 'usage', entity: 'water_heater', range: 'today' }],
   ['和昨天比呢？', { history: [{ role: 'assistant', content: '今天用了 2.1 度', plan: todayTotalPlan }] }, { action: 'compare', metric: 'usage', entity: 'total', range: 'today', compareWith: 'yesterday_same_time' }],
   ['为什么？', { history: [{ role: 'assistant', content: '今天较昨天高 20%', plan: { ...todayTotalPlan, action: 'compare', compareWith: 'yesterday_same_time', intent: 'analysis' } }] }, { action: 'explain', metric: 'usage', entity: 'total', range: 'today' }],
+  ['为什么变高？', { history: [{ role: 'assistant', content: '空调本周较上周高', plan: { ...todayAirConditionerPlan, action: 'compare', timeRange: { kind: 'this_week' }, compareWith: 'previous_period_same_progress', intent: 'analysis' } }] }, { action: 'explain', metric: 'usage', entity: 'air_conditioner', range: 'this_week' }],
   ['换成最近30天', { history: [{ role: 'assistant', content: '空调最近7天趋势', plan: { ...todayAirConditionerPlan, action: 'trend', metric: 'trend', timeRange: { kind: 'rolling_days', days: 7 }, needsAI: true, intent: 'analysis' } }] }, { action: 'trend', metric: 'trend', entity: 'air_conditioner', range: 'rolling_days' }]
 ];

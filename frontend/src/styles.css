@@ -1996,10 +1996,10 @@ body {
   --assistant-surface-strong: #2e3035;
   --assistant-border: rgba(229, 229, 226, 0.09);
   --assistant-text: #e5e5e2;
-  --assistant-muted: #8d8f8d;
-  --assistant-body: #b5b6b2;
+  --assistant-muted: #a0a29e;
+  --assistant-body: #c2c3bf;
   --assistant-strong: #d2d2ce;
-  --assistant-subtle: #747674;
+  --assistant-subtle: #969894;
   --assistant-warning: #bd9694;
   --assistant-ai: #f47b91;
   --assistant-prediction: #79c5b6;
@@ -2236,6 +2236,71 @@ body {
   overscroll-behavior: contain;
 }
 
+.assistant-day-divider {
+  display: flex;
+  align-items: center;
+  margin: 5px 0 16px;
+  gap: 10px;
+  color: var(--assistant-subtle);
+  font-size: 10px;
+}
+
+.assistant-day-divider::before,
+.assistant-day-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--assistant-border);
+  content: "";
+}
+
+.assistant-turn {
+  position: relative;
+}
+
+.assistant-turn-summary {
+  display: grid;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 12px 13px;
+  border: 1px solid var(--assistant-border);
+  border-radius: 14px;
+  gap: 4px;
+  color: var(--assistant-text);
+  background: color-mix(in srgb, var(--assistant-surface) 74%, transparent);
+  text-align: left;
+  cursor: pointer;
+}
+
+.assistant-turn-summary span {
+  overflow: hidden;
+  color: var(--assistant-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-turn-summary strong {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-turn-summary small,
+.assistant-turn-collapse {
+  color: var(--assistant-accent);
+  font-size: 10px;
+}
+
+.assistant-turn-collapse {
+  display: block;
+  margin: 0 0 7px auto;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
 .assistant-welcome {
   display: flex;
   flex-direction: column;
@@ -2422,6 +2487,14 @@ body {
   white-space: pre-line;
 }
 
+.assistant-body ul,
+.assistant-body-section ul {
+  display: grid;
+  margin: 0;
+  padding-left: 17px;
+  gap: 5px;
+}
+
 .assistant-body-section {
   padding: 10px 11px;
   border: 1px solid var(--assistant-border);
@@ -2526,6 +2599,30 @@ body {
 
 .assistant-disclaimer {
   color: var(--assistant-warning);
+}
+
+.assistant-answer-actions {
+  display: flex;
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--assistant-border);
+  gap: 8px;
+}
+
+.assistant-answer-actions button {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--assistant-border);
+  border-radius: 10px;
+  color: var(--assistant-text);
+  background: transparent;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.assistant-answer-actions button:disabled {
+  color: var(--assistant-muted);
+  cursor: default;
 }
 
 .assistant-quick-replies {
@@ -2700,10 +2797,10 @@ html[data-theme="light"] .electricity-assistant {
   --assistant-surface-strong: #e5e7ea;
   --assistant-border: rgba(43, 44, 47, 0.11);
   --assistant-text: #29292b;
-  --assistant-muted: #7c7e82;
-  --assistant-body: #55575a;
+  --assistant-muted: #64676c;
+  --assistant-body: #44474b;
   --assistant-strong: #29292b;
-  --assistant-subtle: #74767a;
+  --assistant-subtle: #62656a;
   --assistant-warning: #8c525b;
   --assistant-ai: #bd304d;
   --assistant-prediction: #247b69;
@@ -2728,6 +2825,113 @@ html[data-theme="light"] .assistant-starter-grid button,
 html[data-theme="light"] .assistant-quick-replies button,
 html[data-theme="light"] .assistant-panel-actions button {
   color: #5e6063;
+}
+
+.pinned-insights {
+  margin: 18px 0 22px;
+  padding: 16px 18px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-sm);
+}
+
+.pinned-insights-heading > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.pinned-insights-heading strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.pinned-insights-heading span {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.pinned-insights-list {
+  display: grid;
+  margin-top: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pinned-insight {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  padding: 12px 38px 12px 12px;
+  border-radius: 14px;
+  gap: 5px;
+  background: var(--bg-surface);
+}
+
+.pinned-insight > span,
+.pinned-insight > small {
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.pinned-insight > span {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.pinned-insight > strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-insight > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-insight > button {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 3px;
+  border: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.dashboard-focus {
+  border-radius: var(--radius-card);
+  animation: dashboard-focus-ring 1.8s var(--ease-out) both;
+  scroll-margin-top: 110px;
+}
+
+@keyframes dashboard-focus-ring {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 56, 92, 0); }
+  22% { box-shadow: 0 0 0 4px rgba(255, 56, 92, 0.2); }
+}
+
+@media (max-width: 768px) {
+  .pinned-insights {
+    margin: 14px 0 18px;
+    padding: 14px;
+  }
+
+  .pinned-insights-heading > div {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .pinned-insights-list {
+    grid-template-columns: 1fr;
+  }
 }
 
 @keyframes assistant-reminder-in {
@@ -2961,13 +3165,13 @@ html[data-theme="light"] .assistant-panel-actions button {
   }
 
   .assistant-input {
-    padding: 14px 18px 18px;
+    padding: 10px 18px 12px;
     gap: 10px;
     background: color-mix(in srgb, var(--assistant-panel) 94%, var(--assistant-surface));
   }
 
   .assistant-input input {
-    height: 50px;
+    height: 44px;
     padding: 0 16px;
     border-radius: 16px;
     font-size: 13px;
@@ -2982,7 +3186,7 @@ html[data-theme="light"] .assistant-panel-actions button {
 
   .assistant-input button {
     min-width: 76px;
-    min-height: 50px;
+    min-height: 44px;
     border-radius: 16px;
     font-size: 13px;
     transition: filter 150ms ease, transform 150ms ease;

@@ -63,8 +63,12 @@ interface OverviewData {
     today_data_complete?: boolean;
     data_stale?: boolean;
     gap_count?: number;
+    unresolved_gap_count?: number;
+    estimated_kwh?: number;
     uncertain_kwh?: number;
     period_gap_count?: number;
+    period_unresolved_gap_count?: number;
+    period_estimated_kwh?: number;
     period_uncertain_kwh?: number;
   };
 }
@@ -238,6 +242,12 @@ const Overview: React.FC<OverviewProps> = ({ data }) => {
               : Number(data.data_coverage?.period_gap_count || 0) > 0
                 ? `本月存在 ${data.data_coverage?.period_gap_count} 处采集断档，约 ${data.data_coverage?.period_uncertain_kwh || 0} kWh 无法可靠分配，周期统计仅包含已确认用量。`
               : `数据不完整：数据库中只有从 ${data.data_coverage?.earliest_data ? formatDate(data.data_coverage.earliest_data) : '最近'} 开始的记录。`}</span>
+        </div>
+      )}
+      {Number(data.data_coverage?.period_estimated_kwh || data.data_coverage?.estimated_kwh || 0) > 0 && (
+        <div className="data-warning">
+          <strong>估算提示</strong>
+          <span>采集空缺已按历史相似时段加权补齐；本月累计估算 {data.data_coverage?.period_estimated_kwh || 0} kWh，趋势与报表均已计入，并保留估算标记。</span>
         </div>
       )}
       

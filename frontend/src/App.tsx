@@ -6,7 +6,7 @@ import bubuIcon from './assets/bubu.png';
 import { ColorTheme } from './utils/chartTheme';
 import ElectricityAssistant from './components/ElectricityAssistant';
 import DeviceEnergy from './components/DeviceEnergy';
-import type { DashboardSnapshot } from './types/dashboard';
+import type { AssistantAnswer, DashboardSnapshot } from './types/dashboard';
 
 const loadTrend24h = () => import('./components/Trend24h');
 const loadTodayUsage = () => import('./components/TodayUsage');
@@ -21,6 +21,24 @@ const RechargeHistory = lazy(loadRechargeHistory);
 const DEFAULT_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const SNAPSHOT_CACHE_KEY = 'electricity-dashboard-snapshot-v1';
 const SNAPSHOT_MAX_AGE_MS = 30 * 60 * 1000;
+const PINNED_INSIGHTS_KEY = 'electricity-assistant-pinned-insights-v1';
+
+interface PinnedInsight {
+  id: string;
+  headline: string;
+  source: string;
+  mode: AssistantAnswer['mode'];
+  createdAt: number;
+}
+
+function readPinnedInsights(): PinnedInsight[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(PINNED_INSIGHTS_KEY) || '[]');
+    return Array.isArray(value) ? value.filter(item => item?.headline && item?.source).slice(0, 3) : [];
+  } catch {
+    return [];
+  }
+}
 
 const useMediaQuery = (query: string) => {
   const [matches, setMatches] = useState(false);
@@ -154,6 +172,7 @@ function App() {
   const [logsError, setLogsError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [pinnedInsights, setPinnedInsights] = useState<PinnedInsight[]>(readPinnedInsights);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const isMobile = useMediaQuery('(max-width: 768px)');
   const [theme, setTheme] = useState<ColorTheme>(() => {
@@ -297,6 +316,39 @@ function App() {
     }
     const timer = window.setTimeout(preloadSecondaryCharts, 800);
     return () => window.clearTimeout(timer);
+  }, []);
+
+  const handlePinAnswer = useCallback((answer: AssistantAnswer) => {
+    setPinnedInsights(current => {
+      const next = [
+        { id: `${Date.now()}`, headline: answer.headline, source: answer.source, mode: answer.mode, createdAt: Date.now() },
+        ...current.filter(item => item.headline !== answer.headline)
+      ].slice(0, 3);
+      window.localStorage.setItem(PINNED_INSIGHTS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const removePinnedInsight = useCallback((id: string) => {
+    setPinnedInsights(current => {
+      const next = current.filter(item => item.id !== id);
+      window.localStorage.setItem(PINNED_INSIGHTS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const handleViewAssistantChart = useCallback((answer: AssistantAnswer) => {
+    const plan = answer.plan;
+    const targetId = plan?.entities?.some(entity => entity !== 'total') ? 'device-energy'
+      : plan?.timeRange?.kind === 'rolling_months' ? 'monthly-trend'
+        : plan?.timeRange?.kind === 'rolling_days' ? 'daily-trend'
+          : plan?.timeRange?.kind === 'today' ? 'today-usage' : 'dashboard-overview';
+    window.setTimeout(() => {
+      const target = document.getElementById(targetId);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target?.classList.add('dashboard-focus');
+      window.setTimeout(() => target?.classList.remove('dashboard-focus'), 1800);
+    }, 80);
   }, []);
 
   const collectionStatus = getCollectionStatus(overview);
@@ -490,24 +542,44 @@ function App() {
 
       <main className="app-main">
         <div className="fade-in">
-          {overview && <Overview data={overview} />}
+          <div id="dashboard-overview">
+            {overview && <Overview data={overview} />}
+          </div>
+
+          {pinnedInsights.length > 0 && (
+            <section className="pinned-insights" aria-label="固定的用电结论">
+              <div className="pinned-insights-heading">
+                <div><strong>布布帮你记住</strong><span>来自对话中固定的关键结论</span></div>
+              </div>
+              <div className="pinned-insights-list">
+                {pinnedInsights.map(item => (
+                  <article key={item.id} className={`pinned-insight is-${item.mode}`}>
+                    <span>{item.mode === 'ai' ? 'AI 分析' : item.mode === 'prediction' ? '趋势预测' : '用电数据'}</span>
+                    <strong>{item.headline}</strong>
+                    <small>{item.source}</small>
+                    <button type="button" onClick={() => removePinnedInsight(item.id)} aria-label={`移除固定结论：${item.headline}`}>移除</button>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
 
           <div className={isMobile ? 'charts-grid-mobile' : 'charts-grid'}>
-            <DeferredSection label="24小时趋势" eager>
+            <DeferredSection id="trend-24h" label="24小时趋势" eager>
               <Trend24h isMobile={isMobile} refreshKey={refreshKey} theme={theme} initialData={snapshot?.trends?.last24h} />
             </DeferredSection>
-            <DeferredSection label="今日用电分布" eager>
+            <DeferredSection id="today-usage" label="今日用电分布" eager>
               <TodayUsage isMobile={isMobile} refreshKey={refreshKey} theme={theme} initialData={snapshot?.trends?.today} />
             </DeferredSection>
           </div>
 
-          <DeviceEnergy refreshKey={refreshKey} initialData={snapshot?.device_energy} />
+          <div id="device-energy"><DeviceEnergy refreshKey={refreshKey} initialData={snapshot?.device_energy} /></div>
 
           <div className={isMobile ? 'charts-grid-mobile' : 'charts-grid'}>
-            <DeferredSection label="30天用电趋势">
+            <DeferredSection id="daily-trend" label="30天用电趋势">
               <DailyTrend isMobile={isMobile} refreshKey={refreshKey} theme={theme} initialData={snapshot?.trends?.days30} />
             </DeferredSection>
-            <DeferredSection label="12个月用电趋势">
+            <DeferredSection id="monthly-trend" label="12个月用电趋势">
               <MonthlyTrend isMobile={isMobile} refreshKey={refreshKey} theme={theme} initialData={snapshot?.trends?.months12} />
             </DeferredSection>
           </div>
@@ -562,7 +634,12 @@ function App() {
           )}
         </div>
       </main>
-      <ElectricityAssistant initialBriefing={snapshot?.assistant_briefing} />
+      <ElectricityAssistant
+        initialBriefing={snapshot?.assistant_briefing}
+        onPinAnswer={handlePinAnswer}
+        onViewChart={handleViewAssistantChart}
+        pinnedHeadlines={pinnedInsights.map(item => item.headline)}
+      />
     </div>
   );
 }

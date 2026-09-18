@@ -138,6 +138,37 @@ test('restores the saved assistant conversation after remounting', async () => {
   expect(screen.getByText('今天用了多少？')).toBeInTheDocument();
 });
 
+test('groups conversations by day and collapses older turns by default', async () => {
+  const now = Date.now();
+  window.localStorage.setItem('electricity-assistant-conversation-v1', JSON.stringify([
+    { id: 'u-old', role: 'user', text: '前一轮问题', createdAt: now - 2 * 86400000 },
+    { id: 'a-old', role: 'assistant', createdAt: now - 2 * 86400000, answer: { role: 'assistant', intent: 'today', headline: '前一轮结论', body: '旧回答正文', source: '本地会话', mode: 'data' } },
+    { id: 'u-latest', role: 'user', text: '最新一轮问题', createdAt: now },
+    { id: 'a-latest', role: 'assistant', createdAt: now, answer: { role: 'assistant', intent: 'today', headline: '最新一轮结论', body: '最新回答正文', source: '本地会话', mode: 'data' } }
+  ]));
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: '打开布布用电助手' }));
+
+  expect(screen.getByText('今天')).toBeInTheDocument();
+  expect(screen.getByText('最新回答正文')).toBeInTheDocument();
+  expect(screen.queryByText('旧回答正文')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /前一轮问题.*前一轮结论.*展开这一轮/ }));
+  expect(screen.getByText('旧回答正文')).toBeInTheDocument();
+});
+
+test('pins a useful answer back onto the dashboard', async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: '打开布布用电助手' }));
+  await user.click(screen.getByRole('button', { name: '今天用了多少？' }));
+  await screen.findByText('截至 10:28，今日已用 2.18 kWh');
+  await user.click(screen.getByRole('button', { name: '固定到仪表盘' }));
+
+  expect(screen.getByText('布布帮你记住')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /移除固定结论/ })).toBeInTheDocument();
+});
+
 test('sends recent structured conversation context for natural follow-up questions', async () => {
   window.localStorage.setItem('electricity-assistant-conversation-v1', JSON.stringify([
     { id: 'u-context', role: 'user', text: '空调今天用了多少电？' },
