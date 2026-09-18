@@ -795,27 +795,9 @@ router.get('/trend/24h', cacheMiddleware('24h', 120000), asyncHandler(async (req
       });
     }
 
-    const endTime = new Date();
-    const startTime = new Date(endTime.getTime() - 24 * 60 * 60 * 1000);
-    
     try {
-      const data = await Usage.getUsageInRange('18100071580', startTime, endTime);
-    
-      const trend = [];
-      for (let i = 1; i < data.length; i++) {
-        const prev = data[i - 1];
-        const curr = data[i];
-        const usedKwh = Math.max(0, prev.remaining_kwh - curr.remaining_kwh);
-        
-        // 直接使用原始时间，让前端处理时区
-        trend.push({
-          time: curr.collected_at.toISOString(),
-          used_kwh: Math.round(usedKwh * 100) / 100,
-          remaining_kwh: curr.remaining_kwh
-        });
-      }
-      
-      res.json(trend);
+      const context = await electricityAssistant.buildContext();
+      res.json(context.dashboard.last24Trend);
     } catch (error) {
       logger.error('24h趋势API错误:', error);
       res.status(500).json({
@@ -843,12 +825,18 @@ router.get('/trend/today', cacheMiddleware('today', 120000), asyncHandler(async 
     const yesterdayKey = new Date(yesterdayStart.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
     const hourlyUsage = new Array(24).fill(0);
+    const hourlyEstimated = new Array(24).fill(0);
+    const hourlyConfidence = new Array(24).fill(null);
     const yesterdayHourlyUsage = new Array(24).fill(0);
     const historicalHourlyUsage = Array.from({ length: 24 }, () => ({ total: 0, count: 0 }));
     for (const bucket of hourlyBuckets) {
       const hour = Number(bucket.hour);
       const usage = Number(bucket.used_kwh || 0);
-      if (bucket.key === todayKey) hourlyUsage[hour] = usage;
+      if (bucket.key === todayKey) {
+        hourlyUsage[hour] = usage;
+        hourlyEstimated[hour] = Number(bucket.estimated_kwh || 0);
+        hourlyConfidence[hour] = bucket.estimate_confidence ?? null;
+      }
       else {
         if (bucket.key === yesterdayKey) yesterdayHourlyUsage[hour] = usage;
         if (usage > 0) {
@@ -866,6 +854,9 @@ router.get('/trend/today', cacheMiddleware('today', 120000), asyncHandler(async 
     const result = hourlyUsage.map((usage, hour) => ({
       hour,
       used_kwh: Math.round(usage * 100) / 100,
+      measured_kwh: Math.round(Math.max(0, usage - hourlyEstimated[hour]) * 100) / 100,
+      estimated_kwh: Math.round(hourlyEstimated[hour] * 100) / 100,
+      estimate_confidence: hourlyConfidence[hour],
       yesterday_used_kwh: Math.round(yesterdayHourlyUsage[hour] * 100) / 100,
       avg_used_kwh: Math.round(avgHourlyUsage[hour] * 100) / 100,
       vs_yesterday: calculatePercentageChange(usage, yesterdayHourlyUsage[hour]),

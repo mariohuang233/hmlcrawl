@@ -19,6 +19,8 @@ export const getChartTheme = (theme: ColorTheme) => {
     zoomFill: dark ? 'rgba(229, 229, 226, 0.17)' : 'rgba(43, 44, 47, 0.13)',
     series: dark ? '#409cff' : '#0a84ff',
     seriesMuted: dark ? 'rgba(64, 156, 255, 0.30)' : 'rgba(10, 132, 255, 0.20)',
+    estimate: dark ? '#ffb340' : '#d97706',
+    estimateMuted: dark ? 'rgba(255, 179, 64, 0.34)' : 'rgba(217, 119, 6, 0.24)',
     areaTop: dark ? 'rgba(64, 156, 255, 0.20)' : 'rgba(10, 132, 255, 0.16)',
     areaBottom: dark ? 'rgba(64, 156, 255, 0.01)' : 'rgba(10, 132, 255, 0.01)',
     accent: dark ? '#409cff' : '#0a84ff',

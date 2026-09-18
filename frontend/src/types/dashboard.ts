@@ -11,6 +11,9 @@ export interface Trend24hData {
   time: string;
   used_kwh: number;
   remaining_kwh: number;
+  measured_kwh?: number;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 export interface TodayTrendData {
@@ -21,6 +24,9 @@ export interface TodayTrendData {
   vs_yesterday: number;
   vs_avg: number;
   device_breakdown?: DeviceBreakdownData;
+  measured_kwh?: number;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 export interface DailyTrendData {

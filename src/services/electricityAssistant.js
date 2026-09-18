@@ -1,6 +1,6 @@
 const Usage = require('../models/Usage');
 const { getDeviceDailyMap, withOther } = require('./deviceEnergyAnalytics');
-const { classifyUsageInterval, expectedIntervalMinutes } = require('../utils/usageQuality');
+const { classifyUsageInterval, expectedIntervalMinutes, estimateGapSegments } = require('../utils/usageQuality');
 const {
   formatBeijingTime,
   getBeijingHour,
@@ -81,8 +81,17 @@ function statsFromHourlyBuckets(buckets, startDate, endDate) {
 }
 
 function hourlySeriesForDate(buckets, key) {
-  const values = new Map(buckets.filter(bucket => bucket.key === key).map(bucket => [Number(bucket.hour), Number(bucket.used_kwh || 0)]));
-  return Array.from({ length: 24 }, (_, hour) => ({ hour, kwh: round(values.get(hour)) }));
+  const values = new Map(buckets.filter(bucket => bucket.key === key).map(bucket => [Number(bucket.hour), bucket]));
+  return Array.from({ length: 24 }, (_, hour) => {
+    const bucket = values.get(hour);
+    return {
+      hour,
+      kwh: round(bucket?.used_kwh),
+      measuredKwh: round(bucket?.measured_kwh),
+      estimatedKwh: round(bucket?.estimated_kwh),
+      estimateConfidence: bucket?.estimate_confidence ?? null
+    };
+  });
 }
 
 function dailyUsageFromHourlyBuckets(buckets, todayStart, daysCount = 8) {
@@ -119,22 +128,68 @@ function dailyUsageFromHourlyBuckets(buckets, todayStart, daysCount = 8) {
   });
 }
 
+function historicalProfileFromBuckets(hourlyBuckets) {
+  const totals = new Map();
+  const add = (key, value) => {
+    const entry = totals.get(key) || { total: 0, samples: 0 };
+    entry.total += value;
+    entry.samples++;
+    totals.set(key, entry);
+  };
+  hourlyBuckets.forEach(bucket => {
+    if (Number(bucket.valid_interval_count || 0) <= 0) return;
+    const [year, month, day] = bucket.key.split('-').map(Number);
+    const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    const dayType = weekday === 0 || weekday === 6 ? 'weekend' : 'weekday';
+    const value = Number(bucket.measured_kwh || 0);
+    add(`${dayType}:${bucket.hour}`, value);
+    add(`all:${bucket.hour}`, value);
+  });
+  return Object.fromEntries([...totals.entries()].map(([key, value]) => [key, {
+    kwhPerHour: value.total / value.samples,
+    samples: value.samples
+  }]));
+}
+
 function dashboardDetails(last24Records, hourlyBuckets, deviceDaily, todayStart, now) {
   const dayMs = DAY_MS;
   const last24Start = new Date(now.getTime() - dayMs);
-  const selectedLast24Records = last24Records.filter(record => new Date(record.collected_at) >= last24Start);
   const last24Trend = [];
-  for (let index = 1; index < selectedLast24Records.length; index += 1) {
-    const previous = selectedLast24Records[index - 1];
-    const current = selectedLast24Records[index];
+  const profile = historicalProfileFromBuckets(hourlyBuckets);
+  for (let index = 1; index < last24Records.length; index += 1) {
+    const previous = last24Records[index - 1];
+    const current = last24Records[index];
+    if (new Date(current.collected_at) < last24Start) continue;
     const interval = classifyUsageInterval(previous, current);
-    if (!interval.valid) continue;
-    last24Trend.push({
-      time: new Date(current.collected_at).toISOString(),
-      used_kwh: round(interval.usageKwh),
-      remaining_kwh: round(current.remaining_kwh)
+    if (interval.valid) {
+      last24Trend.push({
+        time: new Date(current.collected_at).toISOString(),
+        used_kwh: round(interval.usageKwh),
+        measured_kwh: round(interval.usageKwh),
+        estimated_kwh: 0,
+        estimate_confidence: null,
+        remaining_kwh: round(current.remaining_kwh)
+      });
+      continue;
+    }
+    if (interval.reason !== 'gap') continue;
+    const estimation = estimateGapSegments(previous, current, profile, { slotMinutes: expectedIntervalMinutes() });
+    if (!estimation.resolved) continue;
+    let remaining = Number(previous.remaining_kwh);
+    estimation.segments.forEach(segment => {
+      remaining -= Number(segment.usageKwh || 0);
+      if (segment.end < last24Start) return;
+      last24Trend.push({
+        time: segment.end.toISOString(),
+        used_kwh: round(segment.usageKwh),
+        measured_kwh: 0,
+        estimated_kwh: round(segment.usageKwh),
+        estimate_confidence: estimation.confidence,
+        remaining_kwh: round(remaining)
+      });
     });
   }
+  last24Trend.sort((a, b) => new Date(a.time) - new Date(b.time));
 
   const hourlyHistory = Array.from({ length: 24 }, () => ({ total: 0, dates: new Set() }));
   const todayKey = new Date(todayStart.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -228,12 +283,16 @@ async function loadContext(now = new Date()) {
   // 24-hour sparkline. This keeps the first dashboard/AI request lightweight.
   const queryStart = new Date(Math.min(monthStart.getTime(), thirtyDaysStart.getTime(), sevenDaysStart.getTime(), yesterdayStart.getTime(), previousWeekStart.getTime()));
   const last24Start = new Date(now.getTime() - DAY_MS);
-  const [hourlyBuckets, last24Records, latest, deviceDaily] = await Promise.all([
+  const [hourlyBuckets, last24Records, last24Baseline, latest, deviceDaily] = await Promise.all([
     Usage.getUsageBuckets(meterId, queryStart, now, 'hour'),
     Usage.getUsageInRange(meterId, last24Start, now),
+    Usage.getLatestUsage(meterId, last24Start),
     Usage.getLatestUsage(meterId),
     getDeviceDailyMap(historyStart, now).catch(() => new Map())
   ]);
+  const last24Sequence = last24Baseline && !last24Records.some(item => String(item._id) === String(last24Baseline._id))
+    ? [last24Baseline, ...last24Records]
+    : last24Records;
   const todayStats = statsFromHourlyBuckets(hourlyBuckets, todayStart, now);
   const yesterdaySameStats = statsFromHourlyBuckets(hourlyBuckets, yesterdayStart, yesterdaySameTime);
   const yesterdayStats = statsFromHourlyBuckets(hourlyBuckets, yesterdayStart, yesterdayEnd);
@@ -258,7 +317,7 @@ async function loadContext(now = new Date()) {
   const peak = activeHours.reduce((best, item) => item.kwh > (best?.kwh || 0) ? item : best, null);
   const sevenDayPeak = dailyUsage.reduce((best, item) => item.usageKwh > (best?.usageKwh || 0) ? item : best, null);
   const deviceEnergy = summarizeDevices(deviceDaily, todayStart, todayStats.totalUsage, monthStats.totalUsage, now);
-  const dashboard = dashboardDetails(last24Records, hourlyBuckets, deviceDaily, todayStart, now);
+  const dashboard = dashboardDetails(last24Sequence, hourlyBuckets, deviceDaily, todayStart, now);
   const beijingNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
   const currentHour = beijingNow.getUTCHours();
   const currentDayType = [0, 6].includes(beijingNow.getUTCDay()) ? 'weekend' : 'weekday';

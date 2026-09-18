@@ -184,7 +184,7 @@ const DailyTrend: React.FC<DailyTrendProps> = ({ isMobile = false, refreshKey = 
       }
     },
     legend: {
-      data: ['总用电', '空调', '热水器', '其他'],
+      data: ['总用电', '含估算', '空调', '热水器', '其他'],
       top: 0,
       itemWidth: 10,
       itemHeight: 6,
@@ -215,6 +215,12 @@ const DailyTrend: React.FC<DailyTrendProps> = ({ isMobile = false, refreshKey = 
         symbol: 'none', z: 5,
         lineStyle: { color: colors.series, width: isMobile ? 2 : 2.25 },
         itemStyle: { color: colors.series, borderColor: colors.pointBorder, borderWidth: 1 }
+      },
+      {
+        name: '含估算', type: 'scatter',
+        data: data.map(item => Number(item.estimated_kwh || 0) > 0 ? item.used_kwh : null),
+        symbol: 'diamond', symbolSize: isMobile ? 7 : 9, z: 8,
+        itemStyle: { color: colors.estimate, borderColor: colors.pointBorder, borderWidth: 1.5 }
       }
     ],
     grid: {

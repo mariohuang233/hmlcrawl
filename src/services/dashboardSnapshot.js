@@ -107,17 +107,21 @@ function buildOverview(context, earliestData, recentCrawlResults, monthlyTrend, 
 }
 
 function buildToday(context) {
-  const todayByHour = new Map(context.todayHourly.map(item => [item.hour, item.kwh]));
+  const todayByHour = new Map(context.todayHourly.map(item => [item.hour, item]));
   const yesterdayByHour = new Map(context.yesterdayHourly.map(item => [item.hour, item.kwh]));
   const rawTodayBreakdown = context.dashboard.deviceDailyBreakdowns[dateKey(getBeijingTodayStart(new Date(context.generatedAt)))];
   const todayBreakdown = { ...withOther(rawTodayBreakdown, context.todayUsage), available: Boolean(rawTodayBreakdown) };
   return Array.from({ length: 24 }, (_, hour) => {
-    const today = round(todayByHour.get(hour));
+    const todayBucket = todayByHour.get(hour);
+    const today = round(todayBucket?.kwh);
     const yesterday = round(yesterdayByHour.get(hour));
     const average = round(context.dashboard.averageHourly[hour]);
     return {
       hour,
       used_kwh: today,
+      measured_kwh: round(todayBucket?.measuredKwh),
+      estimated_kwh: round(todayBucket?.estimatedKwh),
+      estimate_confidence: todayBucket?.estimateConfidence ?? null,
       yesterday_used_kwh: yesterday,
       avg_used_kwh: average,
       vs_yesterday: percentageChange(today, yesterday),

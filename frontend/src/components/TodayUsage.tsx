@@ -16,6 +16,9 @@ interface TodayData {
   vs_yesterday: number;
   vs_avg: number;
   device_breakdown?: DeviceBreakdown;
+  measured_kwh?: number;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 interface TodayUsageProps {
@@ -100,6 +103,8 @@ const TodayUsage: React.FC<TodayUsageProps> = React.memo(({ isMobile = false, re
         const dataItem = data[point.dataIndex];
         const vsYesterday = dataItem.vs_yesterday;
         const vsAvg = dataItem.vs_avg;
+        const estimated = Number(dataItem.estimated_kwh || 0);
+        const measured = Number(dataItem.measured_kwh ?? Math.max(0, dataItem.used_kwh - estimated));
         
         const vsYesterdayText = vsYesterday === 0 ? '持平' : 
           (vsYesterday > 0 ? `+${vsYesterday}%` : `${vsYesterday}%`);
@@ -115,8 +120,9 @@ const TodayUsage: React.FC<TodayUsageProps> = React.memo(({ isMobile = false, re
           <div style="min-width:${isMobile ? 148 : 172}px">
             <div style="margin-bottom:7px;font-weight:700;color:${colors.textStrong}">${point.axisValue}</div>
             <div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:4px;color:${colors.muted}">
-              <span>今日</span><strong style="color:${colors.textStrong}">${point.value} kWh</strong>
+              <span>今日合计</span><strong style="color:${colors.textStrong}">${dataItem.used_kwh} kWh</strong>
             </div>
+            ${estimated > 0 ? `<div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:4px;color:${colors.muted}"><span>实测 / 估算</span><span>${measured} / <strong style="color:${colors.estimate}">${estimated} kWh</strong></span></div><div style="margin-bottom:4px;color:${colors.muted}">缺口估算${dataItem.estimate_confidence ? ` · 置信度 ${dataItem.estimate_confidence}%` : ''}</div>` : ''}
             <div style="display:flex;justify-content:space-between;gap:16px;color:${colors.muted}">
               <span>较昨日</span><strong style="color:${vsYesterdayColor}">${vsYesterdayText}</strong>
             </div>
@@ -126,6 +132,13 @@ const TodayUsage: React.FC<TodayUsageProps> = React.memo(({ isMobile = false, re
           </div>
         `;
       }
+    },
+    legend: {
+      data: ['实测用电', '缺口估算'],
+      top: 0,
+      itemWidth: 12,
+      itemHeight: 7,
+      textStyle: { color: colors.muted, fontFamily: 'inherit', fontSize: isMobile ? 10 : 11 }
     },
     xAxis: {
       type: 'category',
@@ -184,10 +197,11 @@ const TodayUsage: React.FC<TodayUsageProps> = React.memo(({ isMobile = false, re
     },
     series: [
       {
-        name: '用电量',
+        name: '实测用电',
         type: 'bar',
+        stack: 'usage',
         data: data.map((item, index) => ({
-          value: item.used_kwh,
+          value: item.measured_kwh ?? Math.max(0, item.used_kwh - Number(item.estimated_kwh || 0)),
           itemStyle: {
             color: index === latestActiveIndex ? colors.series : colors.seriesMuted
           }
@@ -206,13 +220,29 @@ const TodayUsage: React.FC<TodayUsageProps> = React.memo(({ isMobile = false, re
         animationDelay: 0,
         animationDuration: 220,
         animationEasing: 'cubicOut'
+      },
+      {
+        name: '缺口估算',
+        type: 'bar',
+        stack: 'usage',
+        data: data.map(item => Number(item.estimated_kwh || 0)),
+        barMaxWidth: isMobile ? 12 : 18,
+        itemStyle: {
+          color: colors.estimateMuted,
+          borderColor: colors.estimate,
+          borderWidth: 1,
+          borderType: 'dashed',
+          borderRadius: [6, 6, 0, 0],
+          decal: { symbol: 'rect', dashArrayX: [1, 2], dashArrayY: [3, 2], color: colors.estimate }
+        },
+        z: 4
       }
     ],
     grid: {
       left: isMobile ? 42 : 54,
       right: isMobile ? 12 : 20,
       bottom: isMobile ? 28 : 34,
-      top: 10,
+      top: 34,
       containLabel: true
     }
   }), [colors, data, hasTriggered, isMobile, latestActiveIndex]);

@@ -14,6 +14,8 @@ interface MonthlyData {
   prev_month_used_kwh: number;
   vs_prev_month: number | null;
   device_breakdown?: DeviceBreakdown;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 interface MonthlyTrendProps {
@@ -116,6 +118,7 @@ const MonthlyTrend: React.FC<MonthlyTrendProps> = ({ isMobile = false, refreshKe
             <div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:4px;color:${colors.muted}">
               <span>总用电</span><strong style="color:${colors.textStrong}">${dataItem.used_kwh} kWh</strong>
             </div>
+            ${Number(dataItem.estimated_kwh || 0) > 0 ? `<div style="margin-bottom:5px;color:${colors.muted}">其中 <strong style="color:${colors.estimate}">${dataItem.estimated_kwh} kWh</strong> 为缺口估算${dataItem.estimate_confidence ? `（置信度 ${dataItem.estimate_confidence}%）` : ''}</div>` : ''}
             ${deviceTooltipRows(dataItem.device_breakdown)}
             ${comparisonHtml}
           </div>
@@ -188,7 +191,7 @@ const MonthlyTrend: React.FC<MonthlyTrendProps> = ({ isMobile = false, refreshKe
       }
     },
     legend: {
-      data: ['总用电', '空调', '热水器', '其他'],
+      data: ['总用电', '含估算', '空调', '热水器', '其他'],
       top: 0,
       itemWidth: 10,
       itemHeight: 6,
@@ -217,6 +220,12 @@ const MonthlyTrend: React.FC<MonthlyTrendProps> = ({ isMobile = false, refreshKe
         symbol: 'none', z: 5,
         lineStyle: { color: colors.series, width: isMobile ? 2 : 2.25 },
         itemStyle: { color: colors.series, borderColor: colors.pointBorder, borderWidth: 1 }
+      },
+      {
+        name: '含估算', type: 'scatter',
+        data: data.map(item => Number(item.estimated_kwh || 0) > 0 ? item.used_kwh : null),
+        symbol: 'diamond', symbolSize: isMobile ? 7 : 9, z: 8,
+        itemStyle: { color: colors.estimate, borderColor: colors.pointBorder, borderWidth: 1.5 }
       }
     ],
     grid: {

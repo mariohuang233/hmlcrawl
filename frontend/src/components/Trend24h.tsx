@@ -11,6 +11,9 @@ interface TrendData {
   time: string;
   used_kwh: number;
   remaining_kwh: number;
+  measured_kwh?: number;
+  estimated_kwh?: number;
+  estimate_confidence?: number | null;
 }
 
 interface Trend24hProps {
@@ -54,6 +57,9 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
             timeMap.set(timeKey, {
               time: timeKey,
               used_kwh: 0,
+              measured_kwh: 0,
+              estimated_kwh: 0,
+              estimate_confidence: null,
               remaining_kwh: item.remaining_kwh || 0,
               count: 0
             });
@@ -61,6 +67,11 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
           
           const existingItem = timeMap.get(timeKey);
           existingItem.used_kwh += item.used_kwh || 0;
+          existingItem.measured_kwh += item.measured_kwh ?? Math.max(0, Number(item.used_kwh || 0) - Number(item.estimated_kwh || 0));
+          existingItem.estimated_kwh += item.estimated_kwh || 0;
+          if (item.estimate_confidence !== null && item.estimate_confidence !== undefined) {
+            existingItem.estimate_confidence = item.estimate_confidence;
+          }
           existingItem.count += 1;
           if (new Date(item.time) > new Date(existingItem.time)) {
             existingItem.remaining_kwh = item.remaining_kwh || 0;
@@ -72,7 +83,10 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
       const dataArray = Array.from(timeMap.values()).map(item => ({
         originalUTC: item.time,
         used_kwh: Math.round(item.used_kwh * 100) / 100,
-        remaining_kwh: item.remaining_kwh
+        remaining_kwh: item.remaining_kwh,
+        measured_kwh: Math.round(item.measured_kwh * 1000) / 1000,
+        estimated_kwh: Math.round(item.estimated_kwh * 1000) / 1000,
+        estimate_confidence: item.estimate_confidence
       }));
       
       dataArray.sort((a, b) => new Date(a.originalUTC).getTime() - new Date(b.originalUTC).getTime());
@@ -80,7 +94,10 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
       return dataArray.map(item => ({
         time: item.originalUTC,
         used_kwh: item.used_kwh,
-        remaining_kwh: item.remaining_kwh
+        remaining_kwh: item.remaining_kwh,
+        measured_kwh: item.measured_kwh,
+        estimated_kwh: item.estimated_kwh,
+        estimate_confidence: item.estimate_confidence
       }));
     } catch (err) {
       console.error('聚合数据时出错:', err);
@@ -147,6 +164,9 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
         const timeLabel = point.axisValue;
         const usage = point.value;
         const remaining = data[point.dataIndex]?.remaining_kwh || 0;
+        const estimated = Number(data[point.dataIndex]?.estimated_kwh || 0);
+        const measured = Number(data[point.dataIndex]?.measured_kwh ?? Math.max(0, usage - estimated));
+        const confidence = data[point.dataIndex]?.estimate_confidence;
         
         let beijingTime = '';
         try {
@@ -173,12 +193,20 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
             <div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:4px;color:${colors.muted}">
               <span>用电</span><strong style="color:${colors.textStrong}">${usage} kWh</strong>
             </div>
+            ${estimated > 0 ? `<div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:4px;color:${colors.muted}"><span>实测 / 估算</span><span>${measured} / <strong style="color:${colors.estimate}">${estimated} kWh</strong></span></div><div style="margin-bottom:4px;color:${colors.muted}">缺口估算${confidence ? ` · 置信度 ${confidence}%` : ''}</div>` : ''}
             <div style="display:flex;justify-content:space-between;gap:16px;color:${colors.muted}">
               <span>余量</span><strong style="color:${colors.textStrong}">${remaining} kWh</strong>
             </div>
           </div>
         `;
       }
+    },
+    legend: {
+      data: ['总用电', '缺口估算'],
+      top: 0,
+      itemWidth: 14,
+      itemHeight: 7,
+      textStyle: { color: colors.muted, fontFamily: 'inherit', fontSize: mobileState ? 10 : 11 }
     },
     xAxis: {
       type: 'category',
@@ -257,7 +285,7 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
     },
     series: [
       {
-        name: '用电量',
+        name: '总用电',
         type: 'line',
         data: data.map(item => item.used_kwh),
         smooth: true,
@@ -289,13 +317,22 @@ const Trend24h: React.FC<Trend24hProps> = ({ isMobile = false, refreshKey = 0, t
         animationDelay: 0,
         animationDuration: 220,
         animationEasing: 'cubicOut'
+      },
+      {
+        name: '缺口估算',
+        type: 'scatter',
+        data: data.map(item => Number(item.estimated_kwh || 0) > 0 ? item.used_kwh : null),
+        symbol: 'diamond',
+        symbolSize: mobileState ? 7 : 9,
+        z: 8,
+        itemStyle: { color: colors.estimate, borderColor: colors.pointBorder, borderWidth: 1.5 }
       }
     ],
     grid: {
       left: mobileState ? 42 : 54,
       right: mobileState ? 12 : 20,
       bottom: mobileState ? 28 : 50,
-      top: 10,
+      top: 34,
       containLabel: true
     },
     dataZoom: data.length > 0 ? (mobileState ? [
