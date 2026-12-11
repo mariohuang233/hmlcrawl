@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const http = require('http');
 const logger = require('../src/utils/logger');
 const crawler = require('../src/crawler/crawler');
+const xiaoaiAlertService = require('../src/services/xiaoaiAlertService');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/electricity';
 const USE_DIRECT_IP = process.env.USE_DIRECT_IP ?? 'true';
@@ -121,6 +122,7 @@ async function connectWithRetry(attempt = 1) {
 }
 
 function onMongoConnected() {
+  try { xiaoaiAlertService.start(); } catch (error) { logger.warn(`小爱提醒未启动：${error.message}`); }
   if (!crawlerStarted) {
     crawler.start();
     crawlerStarted = true;
@@ -131,6 +133,7 @@ function onMongoConnected() {
 }
 
 mongoose.connection.on('disconnected', () => {
+  xiaoaiAlertService.stop();
   logger.warn('MongoDB连接已断开，尝试重连...');
   crawlerStarted = false;
 });
@@ -148,6 +151,7 @@ connectWithRetry();
 startHealthServer();
 
 async function gracefulExit(signal) {
+  xiaoaiAlertService.stop();
   logger.info(`收到${signal}，准备退出本地爬虫...`);
   if (memoryMonitor) clearInterval(memoryMonitor);
   try {
