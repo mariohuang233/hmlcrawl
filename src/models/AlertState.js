@@ -15,7 +15,10 @@ const alertStateSchema = new mongoose.Schema({
   },
   last_value: Number,
   last_source: String,
-  last_error: String
+  last_error: String,
+  voice_lock_token: String,
+  voice_bedtime_key: String,
+  voice_retry_after: Date
 }, {
   timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' }
 });

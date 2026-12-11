@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const http = require('http');
 const logger = require('../src/utils/logger');
 const crawler = require('../src/crawler/crawler');
+const { createVoiceEnergyReminder } = require('../src/services/voiceEnergyReminder');
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/electricity';
 const USE_DIRECT_IP = process.env.USE_DIRECT_IP ?? 'true';
@@ -31,6 +32,12 @@ const mongooseOptions = {
 let crawlerStarted = false;
 let healthServer = null;
 let memoryMonitor = null;
+let voiceReminder;
+try {
+  voiceReminder = createVoiceEnergyReminder();
+} catch (error) {
+  logger.warn(`小爱低电量提醒未启动：${error.message}`);
+}
 
 function logMemoryUsage() {
   const usage = process.memoryUsage();
@@ -121,6 +128,7 @@ async function connectWithRetry(attempt = 1) {
 }
 
 function onMongoConnected() {
+  voiceReminder?.start();
   if (!crawlerStarted) {
     crawler.start();
     crawlerStarted = true;
@@ -132,6 +140,7 @@ function onMongoConnected() {
 
 mongoose.connection.on('disconnected', () => {
   logger.warn('MongoDB连接已断开，尝试重连...');
+  voiceReminder?.stop();
   crawlerStarted = false;
 });
 
@@ -149,6 +158,7 @@ startHealthServer();
 
 async function gracefulExit(signal) {
   logger.info(`收到${signal}，准备退出本地爬虫...`);
+  voiceReminder?.stop();
   if (memoryMonitor) clearInterval(memoryMonitor);
   try {
     if (crawler.gracefulShutdown) {
