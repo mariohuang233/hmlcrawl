@@ -66,16 +66,27 @@ async function processReading({ remainingKwh, source, meterId, collectedAt = new
   }
 
   const now = new Date();
+  const results = await Promise.all(alerter.getServerChanRecipients().map(recipient =>
+    deliverLowBatteryAlert({ recipient, value, config, normalizedSource, meterId, collectedAt, now })
+  ));
+
+  return results.find(result => result.status === 'sent')
+    || results.find(result => result.status === 'failed')
+    || results[0];
+}
+
+async function deliverLowBatteryAlert({ recipient, value, config, normalizedSource, meterId, collectedAt, now }) {
+  const stateId = recipient === 'extra' ? `${ALERT_STATE_ID}:extra` : ALERT_STATE_ID;
   const cooldownCutoff = new Date(now.getTime() - config.cooldownHours * 60 * 60 * 1000);
   await AlertState.updateOne(
-    { _id: ALERT_STATE_ID },
+    { _id: stateId },
     { $setOnInsert: { last_sent_at: null, locked_until: null } },
     { upsert: true }
   );
 
   const lock = await AlertState.findOneAndUpdate(
     {
-      _id: ALERT_STATE_ID,
+      _id: stateId,
       $and: [
         { $or: [{ last_sent_at: null }, { last_sent_at: { $lte: cooldownCutoff } }] },
         { $or: [{ locked_until: null }, { locked_until: { $lte: now } }] }
@@ -97,7 +108,7 @@ async function processReading({ remainingKwh, source, meterId, collectedAt = new
       source: normalizedSource,
       action: 'battery_alert_skipped',
       message: `低电量通知处于冷却或发送中: ${value} kWh`,
-      data: { remaining_kwh: value, reason: 'cooldown_or_locked' }
+      data: { remaining_kwh: value, reason: 'cooldown_or_locked', recipient }
     });
     return { status: 'cooldown', threshold: config.threshold };
   }
@@ -107,26 +118,26 @@ async function processReading({ remainingKwh, source, meterId, collectedAt = new
       source: normalizedSource,
       meter_id: meterId,
       collected_at: collectedAt
-    });
+    }, recipient);
 
     if (!sent) {
       throw new Error('通知通道返回发送失败');
     }
 
     await AlertState.updateOne(
-      { _id: ALERT_STATE_ID },
+      { _id: stateId },
       { $set: { last_sent_at: now, locked_until: null, last_error: null } }
     );
     await addLog({
       source: normalizedSource,
       action: 'battery_alert',
       message: `低电量通知已发送: ${value} kWh`,
-      data: { remaining_kwh: value, threshold: config.threshold, status: 'sent' }
+      data: { remaining_kwh: value, threshold: config.threshold, status: 'sent', recipient }
     });
     return { status: 'sent', threshold: config.threshold };
   } catch (error) {
     await AlertState.updateOne(
-      { _id: ALERT_STATE_ID },
+      { _id: stateId },
       { $set: { locked_until: null, last_error: error.message } }
     );
     await addLog({
@@ -134,7 +145,7 @@ async function processReading({ remainingKwh, source, meterId, collectedAt = new
       action: 'battery_alert_failed',
       level: 'error',
       message: `低电量通知发送失败: ${error.message}`,
-      data: { remaining_kwh: value, threshold: config.threshold, status: 'failed' }
+      data: { remaining_kwh: value, threshold: config.threshold, status: 'failed', recipient }
     });
     return { status: 'failed', threshold: config.threshold, error: error.message };
   }

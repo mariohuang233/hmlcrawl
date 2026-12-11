@@ -1,4 +1,4 @@
-const { sendServerChan } = require('../utils/alerter');
+const { getServerChanRecipients, sendServerChan, sendServerChanToRecipient } = require('../utils/alerter');
 const { crawlerLogger } = require('../utils/logger');
 const {
   acquireDelivery,
@@ -80,14 +80,31 @@ async function deliverReport({
   periodKey,
   buildReport
 }) {
+  const recipients = reportType === 'daily' ? getServerChanRecipients() : ['primary'];
+  let reportPromise;
+  const results = await Promise.all(recipients.map(recipient => deliverReportToRecipient({
+    reportType,
+    meterId,
+    periodKey,
+    recipient,
+    buildReport: () => reportPromise ??= Promise.resolve().then(buildReport)
+  })));
+
+  return results.find(result => result.sent)
+    || results.find(result => result.status !== 'duplicate_or_locked')
+    || results[0];
+}
+
+async function deliverReportToRecipient({ reportType, meterId, periodKey, recipient, buildReport }) {
   let lock;
   try {
-    lock = await acquireDelivery({ reportType, meterId, periodKey });
+    const deliveryType = recipient === 'extra' ? 'daily_extra' : reportType;
+    lock = await acquireDelivery({ reportType: deliveryType, meterId, periodKey });
   } catch (error) {
     const stateError = new ReportDataError(
       `报告投递状态数据库不可用：${error.message}`
     );
-    crawlerLogger.error(`${reportType}报告无法取得幂等锁: ${error.message}`);
+    crawlerLogger.error(`${reportType}报告无法取得幂等锁（${recipient}）: ${error.message}`);
     await sendDataAnomalyAlertOnce({
       reportType,
       meterId,
@@ -97,19 +114,19 @@ async function deliverReport({
     return { sent: false, status: 'data_error', error: stateError.message };
   }
   if (!lock) {
-    crawlerLogger.info(`${reportType}报告 ${periodKey} 已发送或正在发送，跳过`);
+    crawlerLogger.info(`${reportType}报告 ${periodKey} 已发送或正在发送，跳过（${recipient}）`);
     return { sent: false, status: 'duplicate_or_locked' };
   }
 
   try {
     const report = await buildReport();
-    const sent = await sendServerChan(report.title, report.message);
+    const sent = await sendServerChanToRecipient(recipient, report.title, report.message);
     if (!sent) {
       throw new Error('通知通道返回发送失败');
     }
 
     await markDeliverySent(lock);
-    crawlerLogger.info(`${reportType}报告 ${periodKey} 发送成功`);
+    crawlerLogger.info(`${reportType}报告 ${periodKey} 发送成功（${recipient}）`);
     return { sent: true, status: 'sent', report };
   } catch (error) {
     try {
@@ -117,7 +134,7 @@ async function deliverReport({
     } catch (stateError) {
       crawlerLogger.error(`记录${reportType}报告失败状态时出错: ${stateError.message}`);
     }
-    crawlerLogger.error(`${reportType}报告 ${periodKey} 发送失败: ${error.message}`);
+    crawlerLogger.error(`${reportType}报告 ${periodKey} 发送失败（${recipient}）: ${error.message}`);
 
     if (error instanceof ReportDataError) {
       await sendDataAnomalyAlertOnce({

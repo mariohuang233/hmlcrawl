@@ -8,7 +8,7 @@ const reportDeliverySchema = new mongoose.Schema({
   report_type: {
     type: String,
     required: true,
-    enum: ['daily', 'weekly', 'monthly', 'system_alert']
+    enum: ['daily', 'daily_extra', 'weekly', 'monthly', 'system_alert']
   },
   meter_id: {
     type: String,
