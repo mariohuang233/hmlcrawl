@@ -1473,6 +1473,11 @@ function localOnly(req, res, next) {
 
 let lastXiaomiReauthLinkSentAt = 0;
 
+router.use('/xiaomi/history-probe', (_req, res, next) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  next();
+});
+
 function xiaomiReauthAccess(req, res, next) {
   const address = String(req.socket.remoteAddress || '');
   if (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') return next();
@@ -1483,6 +1488,7 @@ function xiaomiReauthAccess(req, res, next) {
   }
   return res.status(403).send(probePage('安全验证', `
     <h1>在网页重新连接米家</h1>
+    ${access ? '<div class="result">这条安全授权链接已失效，请发送一条新链接。</div>' : ''}
     <p>为了避免把米家账号登录页直接暴露在公网，请先把一个 2 小时有效的安全链接发送到已配置的 Server酱微信；打开后，米家验证码会话有 15 分钟完成时间。</p>
     <form method="post" action="/api/xiaomi/history-probe/request-access">
       <button class="button" type="submit" style="border:0;font-size:16px;cursor:pointer">发送安全授权链接</button>
@@ -1507,7 +1513,6 @@ function historyProbeForm(message = '', access = '') {
 }
 
 router.post('/xiaomi/history-probe/request-access', asyncHandler(async (req, res) => {
-  res.set('Cache-Control', 'no-store');
   const now = Date.now();
   if (now - lastXiaomiReauthLinkSentAt < 5 * 60 * 1000) {
     return res.status(429).send(probePage('请稍后再试', '<h1>安全链接刚刚已经发送</h1><p>请检查微信中的 Server酱通知；为避免重复推送，5 分钟内不会再次发送。</p>'));
@@ -1531,16 +1536,11 @@ router.post('/xiaomi/history-probe/request-access', asyncHandler(async (req, res
   return res.send(probePage('已发送', '<h1>安全链接已发送</h1><p>请在 2 小时内打开微信中的 Server酱链接；开始登录后，请在 15 分钟内完成验证码。</p>'));
 }));
 
-router.get('/xiaomi/history-probe', xiaomiReauthAccess, (req, res) => {
-  res.set('Cache-Control', 'no-store').send(historyProbeForm('', req.xiaomiReauthAccess || ''));
-});
-
-router.get('/xiaomi/history-probe/access/:access', xiaomiReauthAccess, (req, res) => {
-  res.set('Cache-Control', 'no-store').send(historyProbeForm('', req.xiaomiReauthAccess || ''));
+router.get(['/xiaomi/history-probe', '/xiaomi/history-probe/access/:access'], xiaomiReauthAccess, (req, res) => {
+  res.send(historyProbeForm('', req.xiaomiReauthAccess || ''));
 });
 
 router.post('/xiaomi/history-probe/login', xiaomiReauthAccess, async (req, res) => {
-  res.set('Cache-Control', 'no-store');
   try {
     const result = await xiaomiHistoryProbe.start(String(req.body.username || '').trim(), String(req.body.password || ''));
     if (result.status === 'complete') {
@@ -1553,7 +1553,6 @@ router.post('/xiaomi/history-probe/login', xiaomiReauthAccess, async (req, res) 
 });
 
 router.post('/xiaomi/history-probe/continue', xiaomiReauthAccess, async (req, res) => {
-  res.set('Cache-Control', 'no-store');
   try {
     const result = await xiaomiHistoryProbe.advance(req.body.flowId, {
       captcha: String(req.body.captcha || '').trim() || undefined,

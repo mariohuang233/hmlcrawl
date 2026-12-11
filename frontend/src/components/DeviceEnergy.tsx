@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { fetchAPI, formatErrorMessage, retryRequest } from '../utils/api';
+import { apiUrl, fetchAPI, formatErrorMessage, retryRequest } from '../utils/api';
 import { useIntersectionObserver } from '../hooks/useIntersectionObserver';
 import type { DeviceEnergySnapshot } from '../types/dashboard';
 
@@ -42,6 +42,7 @@ interface DeviceEnergyProps {
 }
 
 const formatKwh = (value: number) => Number.isFinite(value) ? value.toFixed(2) : '0.00';
+const xiaomiConnectUrl = apiUrl('/api/xiaomi/history-probe');
 
 const DeviceEnergy: React.FC<DeviceEnergyProps> = ({ refreshKey = 0, initialData }) => {
   const [data, setData] = useState<DeviceEnergySummary | null>(null);
@@ -103,6 +104,7 @@ const DeviceEnergy: React.FC<DeviceEnergyProps> = ({ refreshKey = 0, initialData
   const updatedLabel = data?.updated_at
     ? new Date(data.updated_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : null;
+  const reauthRequired = data?.sync?.status === 'reauth_required';
 
   return (
     <section
@@ -118,12 +120,10 @@ const DeviceEnergy: React.FC<DeviceEnergyProps> = ({ refreshKey = 0, initialData
         {updatedLabel && <span className="device-energy-updated">更新于 {updatedLabel}</span>}
       </div>
 
-      {data?.sync?.status === 'reauth_required' && (
+      {reauthRequired && (
         <div className="device-energy-inline-error" role="status">
           <span>米家授权已过期，设备数据已暂停更新。</span>
-          <form method="post" action="/api/xiaomi/history-probe/request-access" target="_blank">
-            <button type="submit">重新授权</button>
-          </form>
+          <a href={xiaomiConnectUrl} target="_blank" rel="noreferrer">重新授权</a>
         </div>
       )}
 
@@ -148,6 +148,7 @@ const DeviceEnergy: React.FC<DeviceEnergyProps> = ({ refreshKey = 0, initialData
         <div className="device-energy-state">
           <strong>等待连接米家设备</strong>
           <span>完成一次米家连接后，这里会自动显示空调与热水器的用电量。</span>
+          {!reauthRequired && <a className="btn btn-quiet" href={xiaomiConnectUrl} target="_blank" rel="noreferrer">连接米家</a>}
         </div>
       ) : cards.length === 0 ? (
         <div className="device-energy-state">
