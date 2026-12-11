@@ -206,20 +206,31 @@ class LegacySession {
   }
 
   async fetchWithCookies(url, options = {}, redirectCount = 0) {
+    const requestUrl = new URL(url, ACCOUNT_BASE);
     const headers = new Headers(options.headers || {});
     const cookie = this.cookies.header(options.extraCookies);
     if (cookie) headers.set('Cookie', cookie);
     headers.set('User-Agent', this.userAgent);
-    const response = await this.fetchImpl(url, {
+    const response = await this.fetchImpl(requestUrl.toString(), {
       ...options,
       headers,
       redirect: 'manual',
       signal: AbortSignal.timeout(30000)
     });
     this.cookies.absorb(response);
+    const loginMetadata = response.headers.get('extension-pragma');
+    if (loginMetadata && requestUrl.origin === ACCOUNT_BASE && requestUrl.pathname === '/pass/serviceLoginAuth2/end') {
+      // Xiaomi can send the signing key on this hop before STS sets the service token.
+      try {
+        const auth = decodeXiaomiJson(loginMetadata);
+        if (typeof auth?.ssecurity === 'string' && auth.ssecurity) this.ssecurity = auth.ssecurity;
+      } catch {
+        // The post-verification serviceLogin fallback can still supply the key.
+      }
+    }
     if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.get('location')) {
       if (redirectCount >= 10) throw new ProbeError('小米登录重定向次数过多');
-      const nextUrl = new URL(response.headers.get('location'), url).toString();
+      const nextUrl = new URL(response.headers.get('location'), requestUrl).toString();
       const preserveBody = response.status === 307 || response.status === 308;
       return this.fetchWithCookies(nextUrl, preserveBody ? options : { method: 'GET' }, redirectCount + 1);
     }
