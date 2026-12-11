@@ -3,6 +3,7 @@
  *
  * 环境变量配置:
  *   SERVER_CHAN_KEY       - Server酱SendKey（微信推送）
+ *   SERVER_CHAN_EXTRA_KEY - 低余额告警和用电日报的第二个 SendKey（可选）
  *   ALERT_LEVEL           - 告警级别: error | warn | info (默认: warn)
  *
  * 使用:
@@ -12,11 +13,9 @@
  */
 
 const https = require('https');
-const { URL } = require('url');
 const { crawlerLogger } = require('./logger');
 
 const CONFIG = {
-  serverChanKey: process.env.SERVER_CHAN_KEY || '',
   alertLevel: process.env.ALERT_LEVEL || 'warn',
   hostname: require('os').hostname(),
   cooldownMs: 5 * 60 * 1000
@@ -40,13 +39,26 @@ function isThrottled(key) {
   return false;
 }
 
-async function sendServerChan(title, message, retryCount = 2) {
-  if (!CONFIG.serverChanKey) {
-    crawlerLogger.warn(`Server酱推送被跳过，未配置SERVER_CHAN_KEY`);
+function getServerChanKey(recipient) {
+  return (recipient === 'extra' ? process.env.SERVER_CHAN_EXTRA_KEY : process.env.SERVER_CHAN_KEY)?.trim();
+}
+
+function getServerChanRecipients() {
+  const extraKey = getServerChanKey('extra');
+  return extraKey && extraKey !== getServerChanKey('primary') ? ['primary', 'extra'] : ['primary'];
+}
+
+function sendServerChan(title, message, retryCount) {
+  return sendServerChanToRecipient('primary', title, message, retryCount);
+}
+
+async function sendServerChanToRecipient(recipient, title, message, retryCount = 2) {
+  const key = getServerChanKey(recipient);
+  if (!key) {
+    crawlerLogger.warn(`Server酱推送被跳过（${recipient}），未配置对应的 SendKey`);
     return false;
   }
 
-  const urlObj = new URL(`https://sctapi.ftqq.com/${CONFIG.serverChanKey}.send`);
   const desp = formatServerChanDesp(message);
   const short = message.substring(0, 64).replace(/\n/g, ' ');
 
@@ -58,9 +70,9 @@ async function sendServerChan(title, message, retryCount = 2) {
   });
 
   const options = {
-    hostname: urlObj.hostname,
+    hostname: 'sctapi.ftqq.com',
     port: 443,
-    path: urlObj.pathname + urlObj.search,
+    path: `/${encodeURIComponent(key)}.send`,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json;charset=utf-8',
@@ -70,51 +82,51 @@ async function sendServerChan(title, message, retryCount = 2) {
   };
 
   for (let attempt = 1; attempt <= retryCount; attempt++) {
-    const result = await new Promise((resolve) => {
+    const sent = await new Promise((resolve) => {
       const req = https.request(options, (res) => {
         let data = '';
         res.on('data', chunk => data += chunk);
+        res.on('error', () => resolve(false));
         res.on('end', () => {
           try {
             const result = JSON.parse(data);
-            if (result.code === 0 || result.errno === 0) {
-              crawlerLogger.info(`Server酱推送成功: pushid=${result.data?.pushid}`);
-              resolve({ success: true, pushid: result.data?.pushid });
-            } else {
-              crawlerLogger.error(`Server酱推送失败 (HTTP ${res.statusCode}): code=${result.code}, message=${result.message || result.error}`);
-              resolve({ success: false, error: `HTTP ${res.statusCode}: ${result.message || result.error}` });
-            }
-          } catch (parseErr) {
-            crawlerLogger.error(`Server酱响应解析失败 (HTTP ${res.statusCode}): ${parseErr.message}, response=${data.substring(0, 200)}`);
-            resolve({ success: res.statusCode === 200, error: `解析失败: ${parseErr.message}` });
+            const success = result?.code === 0 || result?.errno === 0;
+            if (!success) crawlerLogger.warn(`Server酱拒绝推送（${recipient}，HTTP ${res.statusCode}）`);
+            resolve(success);
+          } catch {
+            crawlerLogger.warn(`Server酱响应解析失败（${recipient}，HTTP ${res.statusCode}）`);
+            resolve(res.statusCode === 200);
           }
         });
       });
-      req.on('error', (err) => {
-        crawlerLogger.error(`Server酱请求失败: ${err.message}`);
-        resolve({ success: false, error: err.message });
+      req.on('error', () => {
+        crawlerLogger.warn(`Server酱请求失败（${recipient}）`);
+        resolve(false);
       });
       req.on('timeout', () => {
-        crawlerLogger.error(`Server酱请求超时`);
+        crawlerLogger.warn(`Server酱请求超时（${recipient}）`);
+        resolve(false);
         req.destroy();
-        resolve({ success: false, error: 'timeout' });
       });
-      req.write(body);
-      req.end();
+      req.end(body);
+    }).catch(() => {
+      crawlerLogger.warn(`Server酱无法发起请求（${recipient}）`);
+      return false;
     });
 
-    if (result.success) {
+    if (sent) {
+      crawlerLogger.info(`Server酱推送成功（${recipient}）`);
       return true;
     }
 
     if (attempt < retryCount) {
       const delay = 2000 * attempt;
-      crawlerLogger.info(`Server酱推送重试 ${attempt}/${retryCount}，等待 ${delay}ms...`);
+      crawlerLogger.info(`Server酱推送重试（${recipient}），等待 ${delay}ms`);
       await new Promise(resolve => setTimeout(resolve, delay));
     }
   }
 
-  crawlerLogger.error(`Server酱推送失败，已达最大重试次数 ${retryCount}`);
+  crawlerLogger.error(`Server酱推送失败（${recipient}），已达最大重试次数 ${retryCount}`);
   return false;
 }
 
@@ -168,26 +180,21 @@ function formatAlert(level, message, details = {}) {
   return text;
 }
 
-async function alert(level, message, details = {}) {
+async function alert(level, message, details = {}, recipient = 'primary') {
   if (!shouldAlert(level)) return false;
 
   const throttleKey = details.throttleKey || `${level}:${message}`;
-  if (isThrottled(throttleKey)) {
+  if (isThrottled(recipient === 'extra' ? `${throttleKey}:extra` : throttleKey)) {
     return false;
   }
 
   crawlerLogger.info(`[ALERT:${level}] ${message}`);
 
-  if (!CONFIG.serverChanKey) {
-    crawlerLogger.warn(`告警发送失败 (${level}), 未配置SERVER_CHAN_KEY: ${message}`);
-    return false;
-  }
-
   const text = details.preformatted ? message : formatAlert(level, message, details);
   const title = details.title ||
     `${level.toUpperCase()} - ${message.substring(0, 30)}${message.length > 30 ? '...' : ''}`;
   
-  const sent = await sendServerChan(title, text);
+  const sent = await sendServerChanToRecipient(recipient, title, text);
   
   if (sent) {
     crawlerLogger.info(`Server酱告警已发送`);
@@ -258,7 +265,7 @@ function buildLowBatteryNotification(remainingKwh, threshold = 1, details = {}) 
   };
 }
 
-async function alertLowBattery(remainingKwh, threshold = 1, details = {}) {
+async function alertLowBattery(remainingKwh, threshold = 1, details = {}, recipient = 'primary') {
   const notification = buildLowBatteryNotification(remainingKwh, threshold, details);
   return alert('error', notification.message, {
     ...details,
@@ -267,7 +274,7 @@ async function alertLowBattery(remainingKwh, threshold = 1, details = {}) {
     title: notification.title,
     preformatted: true,
     throttleKey: `low-battery:${details.meter_id || process.env.METER_ID || 'default'}`
-  });
+  }, recipient);
 }
 
 async function alertCrawlerRestarted() {
@@ -279,9 +286,10 @@ async function alertMongoDisconnected() {
 }
 
 function getConfig() {
+  const configured = Boolean(getServerChanKey('primary'));
   return {
-    configured: !!CONFIG.serverChanKey,
-    channels: CONFIG.serverChanKey ? ['serverchan'] : [],
+    configured,
+    channels: configured ? ['serverchan'] : [],
     alertLevel: CONFIG.alertLevel,
     hostname: CONFIG.hostname
   };
@@ -297,5 +305,7 @@ module.exports = {
   alertMongoDisconnected,
   buildLowBatteryNotification,
   getConfig,
-  sendServerChan
+  sendServerChan,
+  sendServerChanToRecipient,
+  getServerChanRecipients
 };
