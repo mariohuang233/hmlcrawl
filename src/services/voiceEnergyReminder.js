@@ -7,6 +7,7 @@ const {
   MINUTE, RECENT_MINUTES, NIGHT_BOUNDARY_MINUTES, createNightSchedule, validBalance, estimateMinutes, estimateNightUsage
 } = require('./voiceEnergyForecast');
 const { createXiaoaiSpeaker } = require('./xiaoaiSpeaker');
+const { createMicoSpeaker, micoSessionFile } = require('./xiaoaiMicoSpeaker');
 const dataEvents = require('./dataEvents');
 const logger = require('../utils/logger');
 
@@ -165,6 +166,13 @@ function createVoiceEnergyReminder(env = process.env) {
   if (!env.METER_ID) throw new Error('启用小爱播报需要设置 METER_ID');
   const maxKw = Number(env.XIAOAI_MAX_TRUSTED_KW ?? 12);
   if (!Number.isFinite(maxKw) || maxKw <= 0) throw new Error('XIAOAI_MAX_TRUSTED_KW 必须是正数');
+  const provider = env.XIAOAI_VOICE_PROVIDER || 'home-assistant';
+  if (provider !== 'home-assistant' && provider !== 'mico') throw new Error('XIAOAI_VOICE_PROVIDER 必须是 home-assistant 或 mico');
+  const speak = provider === 'mico'
+    ? createMicoSpeaker({ file: micoSessionFile(env) })
+    : createXiaoaiSpeaker({
+      url: env.XIAOAI_HA_URL, token: env.XIAOAI_HA_TOKEN, entityId: env.XIAOAI_SPEAKER_ENTITY
+    });
 
   return new VoiceEnergyReminder({
     meterId: env.METER_ID,
@@ -172,11 +180,7 @@ function createVoiceEnergyReminder(env = process.env) {
       env.XIAOAI_BEDTIME || '22:30', env.XIAOAI_WAKE_TIME || '07:00'),
     maxKw,
     maxAgeMinutes: getBatteryPolicy().maxDataAgeMinutes,
-    speak: createXiaoaiSpeaker({
-      url: env.XIAOAI_HA_URL,
-      token: env.XIAOAI_HA_TOKEN,
-      entityId: env.XIAOAI_SPEAKER_ENTITY
-    })
+    speak
   });
 }
 
