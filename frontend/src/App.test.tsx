@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, vi } from 'vitest';
 import App from './App';
+import DeviceEnergy from './components/DeviceEnergy';
 
 vi.mock('./components/Chart', () => ({
   default: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} />
@@ -97,6 +98,20 @@ test('renders cumulative appliance energy without real-time power', async () => 
   expect(screen.getByRole('heading', { name: '设备用电' })).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: '热水器' })).toBeInTheDocument();
   expect(screen.queryByText(/实时功率/)).not.toBeInTheDocument();
+});
+
+test.each([
+  { configured: false, status: 'ready', label: '连接米家' },
+  { configured: true, status: 'reauth_required', label: '重新授权' }
+] as const)('opens the Xiaomi connection page from $label', async ({ configured, status, label }) => {
+  render(<DeviceEnergy initialData={{
+    ...deviceEnergyFixture,
+    configured,
+    sync: { status, last_sync_at: null, message: null }
+  }} />);
+
+  expect(await screen.findByRole('link', { name: label }))
+    .toHaveAttribute('href', '/api/xiaomi/history-probe');
 });
 
 test('groups secondary mobile actions in an accessible menu', async () => {

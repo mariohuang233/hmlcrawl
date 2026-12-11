@@ -5444,7 +5444,8 @@ html[data-theme="dark"] .recharge-error {
   font-size: 10px;
 }
 
-.device-energy-inline-error button {
+.device-energy-inline-error button,
+.device-energy-inline-error a {
   padding: 2px 0;
   border: 0;
   color: var(--accent-blue);
@@ -5454,9 +5455,13 @@ html[data-theme="dark"] .recharge-error {
   cursor: pointer;
 }
 
-.device-energy-inline-error form {
+.device-energy-inline-error a {
   flex: 0 0 auto;
-  margin: 0;
+  text-decoration: none;
+}
+
+.device-energy-state .btn {
+  align-self: flex-start;
 }
 
 .device-energy-inline-error span {
