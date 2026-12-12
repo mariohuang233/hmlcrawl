@@ -5,7 +5,7 @@ const Usage = require('../models/Usage');
 const dataEvents = require('./dataEvents');
 const logger = require('../utils/logger');
 const { getConfig, evaluate, validReading, bedtimeWindow, MINUTE } = require('./xiaoaiAlertPolicy');
-const { HomeAssistantSpeaker } = require('./xiaoaiSpeaker');
+const { createSpeaker } = require('./xiaoaiCloudSpeaker');
 
 const LEASE_MS = 120000;
 
@@ -83,7 +83,7 @@ class XiaoaiAlertService {
     let accepted = false;
     let persisted = false;
     try {
-      const speaker = this.speaker || new HomeAssistantSpeaker(config);
+      const speaker = this.speaker || createSpeaker(config);
       const state = await this.store.acquire(id, this.clock(), token);
       if (!state) return { status: 'cooldown_or_locked' };
       acquired = true;
@@ -138,7 +138,7 @@ class XiaoaiAlertService {
     if (!this.config && process.env.XIAOAI_ALERT_ENABLED !== 'true') return;
     const config = this.config || getConfig();
     if (!config.enabled) return;
-    this.speaker = this.speaker || new HomeAssistantSpeaker(config);
+    this.speaker = this.speaker || createSpeaker(config);
     dataEvents.on('reading:stored', this.onReading);
     // Poll also sees readings written by other processes (Railway/mobile), and
     // checks 22:30 independently of the ten-minute collection schedule.

@@ -11,6 +11,7 @@ function getConfig(env = process.env) {
   };
   const config = {
     enabled: env.XIAOAI_ALERT_ENABLED === 'true',
+    provider: env.XIAOAI_PROVIDER || 'home-assistant',
     meterId: env.METER_ID || '18100071580',
     timezone: env.XIAOAI_TIMEZONE || 'Asia/Shanghai',
     bedtime: env.XIAOAI_BEDTIME || '22:30',
@@ -31,9 +32,10 @@ function getConfig(env = process.env) {
     baseUrl: (env.XIAOAI_HA_BASE_URL || env.HA_BASE_URL || '').replace(/\/+$/, ''),
     token: env.XIAOAI_HA_TOKEN || env.HA_TOKEN,
     service: env.XIAOAI_HA_SERVICE || 'xiaomi_miot.intelligent_speaker',
-    target: env.XIAOAI_SPEAKER_ENTITY,
+    target: env.XIAOAI_PROVIDER === 'xiaomi-cloud' ? env.XIAOAI_DEVICE_ID : env.XIAOAI_SPEAKER_ENTITY,
     ttsEntity: env.XIAOAI_TTS_ENTITY
   };
+  if (!['home-assistant', 'xiaomi-cloud'].includes(config.provider)) throw new Error('小爱接入方式无效');
   for (const time of [config.bedtime, config.wakeTime]) {
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('小爱检查和起床时间必须为 HH:mm');
   }

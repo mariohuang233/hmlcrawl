@@ -402,7 +402,7 @@ class LegacySession {
     return body.result;
   }
 
-  async targetDevices() {
+  async listDevices() {
     const byDid = new Map();
     const addDevices = devices => {
       for (const device of Array.isArray(devices) ? devices : []) {
@@ -447,7 +447,11 @@ class LegacySession {
       }
     }
 
-    const devices = [...byDid.values()];
+    return [...byDid.values()];
+  }
+
+  async targetDevices() {
+    const devices = await this.listDevices();
     return {
       targets: devices.filter(device => TARGET_MODELS.has(device.model)),
       scannedCount: devices.length,

@@ -62,7 +62,7 @@ Windows 开机启动和日志脚本说明见 [SCRIPTS_README.md](./SCRIPTS_READM
 
 米家空调伴侣 2 与米家智能插座 3 现在可直接读取米家云端日用电量，不需要部署 Home Assistant 或其他服务；本机连接与 Railway 使用说明见 [docs/XIAOMI_ENERGY.md](./docs/XIAOMI_ENERGY.md)。该链路只保存和展示 kWh，不采集实时功率，也不会控制设备。
 
-可选的小爱音箱低电量语音提醒会在余额低于 1 kWh、预计不足一小时，或睡前预计撑不到起床时播报；推荐复用家庭端常驻爬虫调用局域网 Home Assistant，独立于现有 Server 酱微信提醒。型号确认、配置、模拟测试与真实播报验收见 [docs/XIAOAI_ALERTS.md](./docs/XIAOAI_ALERTS.md)，功能默认关闭。
+可选的小爱音箱低电量语音提醒会在余额低于 1 kWh、预计不足一小时，或睡前预计撑不到起床时播报；小爱音箱 Pro 已验证可复用现有小米云会话直接播报，无需 Home Assistant，也兼容家庭端 HA 接入，独立于现有 Server 酱微信提醒。型号确认、配置、模拟测试与真实播报验收见 [docs/XIAOAI_ALERTS.md](./docs/XIAOAI_ALERTS.md)，功能默认关闭。
 
 ## 主要接口
 
