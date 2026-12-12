@@ -63,13 +63,21 @@ class XiaoaiAlertService {
     this.sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
     this.task = null;
     this.running = false;
+    this.lastCheckAt = null;
+    this.lastStatus = null;
     this.onReading = event => {
       if (!event?.meterId || event.meterId === (this.config || getConfig()).meterId) this.runCheck();
     };
   }
 
   runCheck() {
-    this.check().catch(error => logger.warn(`小爱语音提醒检查失败：${error.message}`));
+    return this.check().then(result => {
+      this.lastCheckAt = this.clock();
+      this.lastStatus = result.status;
+    }).catch(error => {
+      this.lastStatus = 'error';
+      logger.warn(`小爱语音提醒检查失败：${error.message}`);
+    });
   }
 
   async check() {
@@ -142,7 +150,7 @@ class XiaoaiAlertService {
     dataEvents.on('reading:stored', this.onReading);
     // Poll also sees readings written by other processes (Railway/mobile), and
     // checks 22:30 independently of the ten-minute collection schedule.
-    this.task = cron.schedule('*/15 * * * * *', () => this.runCheck(), { timezone: config.timezone });
+    this.task = cron.schedule('* * * * *', () => this.runCheck(), { timezone: config.timezone });
     this.runCheck();
     logger.info(`小爱语音提醒已启动，家庭时区 ${config.timezone}，睡前 ${config.bedtime} / 起床 ${config.wakeTime}`);
   }

@@ -372,7 +372,7 @@ test('scheduler is independent of collection, starts once, reacts to stored read
   let stopped = false;
   let scheduled;
   t.mock.method(cron, 'schedule', (expression, callback, options) => {
-    assert.equal(expression, '*/15 * * * * *');
+    assert.equal(expression, '* * * * *');
     assert.equal(options.timezone, 'Asia/Shanghai');
     scheduled = callback;
     return { stop: () => { stopped = true; } };
@@ -383,6 +383,8 @@ test('scheduler is independent of collection, starts once, reacts to stored read
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.texts.length, 1);
   assert.equal(dataEvents.listenerCount('reading:stored'), listenersBefore + 1);
+  assert.equal(f.service.lastStatus, 'sent');
+  assert.equal(+f.service.lastCheckAt, +f.now);
   f.now = new Date(+f.now + 10 * MINUTE);
   f.data.latest = row(f.now, 0.7);
   dataEvents.emit('reading:stored', { meterId: 'other-meter' });
@@ -396,6 +398,8 @@ test('scheduler is independent of collection, starts once, reacts to stored read
   scheduled();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.texts.length, 2);
+  assert.equal(f.service.lastStatus, 'clear');
+  assert.equal(+f.service.lastCheckAt, +f.now);
   f.service.stop();
   assert.equal(stopped, true);
   assert.equal(dataEvents.listenerCount('reading:stored'), listenersBefore);

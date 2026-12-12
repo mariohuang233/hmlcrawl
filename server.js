@@ -66,6 +66,13 @@ app.get('/health', (req, res) => {
     uptime: process.uptime(),
     mongodb: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     crawler: ENABLE_CRAWLER ? 'enabled' : 'disabled',
+    xiaoai: {
+      enabled: process.env.XIAOAI_ALERT_ENABLED === 'true',
+      provider: process.env.XIAOAI_PROVIDER || 'home-assistant',
+      scheduler_running: Boolean(xiaoaiAlertService.task),
+      last_check_at: xiaoaiAlertService.lastCheckAt,
+      last_status: xiaoaiAlertService.lastStatus
+    },
     environment: IS_RENDER ? 'render' : IS_RAILWAY ? 'railway' : IS_ZEABUR ? 'zeabur' : IS_VERCEL ? 'vercel' : 'local',
     node_version: process.version
   });
