@@ -14,6 +14,7 @@ const dailyReport = require('./src/services/dailyReport');
 const summaryReport = require('./src/services/summaryReport');
 const xiaomiEnergySync = require('./src/services/xiaomiEnergySync');
 const dataFreshnessMonitor = require('./src/services/dataFreshnessMonitor');
+const xiaoaiAlertService = require('./src/services/xiaoaiAlertService');
 // 云端环境检测
 const IS_RAILWAY = !!process.env.RAILWAY_SERVICE_NAME || !!process.env.RAILWAY_STATIC_URL;
 const IS_ZEABUR = !!process.env.ZEABUR_SERVICE_NAME || !!process.env.ZEABUR_DOMAIN;
@@ -65,6 +66,13 @@ app.get('/health', (req, res) => {
     uptime: process.uptime(),
     mongodb: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     crawler: ENABLE_CRAWLER ? 'enabled' : 'disabled',
+    xiaoai: {
+      enabled: process.env.XIAOAI_ALERT_ENABLED === 'true',
+      provider: process.env.XIAOAI_PROVIDER || 'home-assistant',
+      scheduler_running: Boolean(xiaoaiAlertService.task),
+      last_check_at: xiaoaiAlertService.lastCheckAt,
+      last_status: xiaoaiAlertService.lastStatus
+    },
     environment: IS_RENDER ? 'render' : IS_RAILWAY ? 'railway' : IS_ZEABUR ? 'zeabur' : IS_VERCEL ? 'vercel' : 'local',
     node_version: process.version
   });
@@ -171,6 +179,7 @@ mongoose.connect(MONGO_URI, mongooseOptions)
   summaryReport.start();
   xiaomiEnergySync.start();
   dataFreshnessMonitor.start();
+  try { xiaoaiAlertService.start(); } catch (error) { logger.warn(`小爱提醒未启动：${error.message}`); }
   logger.info('日报、周报、月报通知服务已启动');
 
   if (IS_CLOUD && ENABLE_CRAWLER) {
@@ -212,6 +221,7 @@ const gracefulShutdown = (signal) => {
   summaryReport.stop();
   xiaomiEnergySync.stop();
   dataFreshnessMonitor.stop();
+  xiaoaiAlertService.stop();
   
   server.close(async () => {
     logger.info('HTTP服务器已关闭');
