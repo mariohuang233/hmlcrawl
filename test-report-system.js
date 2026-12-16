@@ -14,6 +14,10 @@ const {
   calculateNextMonthlyDelay
 } = require('./src/services/summaryReport');
 const { calculateNextReportDelay } = require('./src/services/dailyReport');
+const {
+  createReportChart, buildReportChartUrl, readReportChart, reportMessageWithChart
+} = require('./src/services/reportChart');
+const { renderReportChart } = require('./src/services/renderReportChart');
 
 test('report ranges use complete previous Beijing periods', () => {
   const now = new Date('2026-07-30T02:00:00.000Z');
@@ -105,6 +109,62 @@ test('period validation rejects missing and stale data', () => {
     if (originalMin === undefined) delete process.env.REPORT_MIN_DATA_POINTS;
     else process.env.REPORT_MIN_DATA_POINTS = originalMin;
   }
+});
+
+test('report chart keeps missing buckets empty and distinguishes measured and estimated usage', () => {
+  const range = getPreviousDayRange(new Date('2026-07-30T02:00:00Z'));
+  const chart = createReportChart('daily', {
+    range, total: 2, balance: 13.65, buckets: [
+      { hour: 0, kwh: 0, count: 1 },
+      { hour: 4, kwh: 0, count: 0 },
+      { hour: 12, kwh: 2, estimatedKwh: 0.55, count: 3 }
+    ]
+  });
+  assert.equal(chart.from, '2026-07-29');
+  assert.equal(chart.series.length, 24);
+  assert.deepEqual(chart.series[0], [0, 0]);
+  assert.equal(chart.series[4], null);
+  assert.equal(chart.series[5], null);
+  assert.deepEqual(chart.series[12], [1.45, 0.55]);
+  const png = renderReportChart(chart);
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1040, 652]);
+});
+
+test('weekly and monthly charts mark gaps in complete calendar ranges', () => {
+  const now = new Date('2026-08-01T00:10:00Z');
+  for (const [kind, range, count] of [
+    ['weekly', getPreviousWeekRange(now), 7],
+    ['monthly', getPreviousMonthRange(now), 31]
+  ]) {
+    const chart = createReportChart(kind, {
+      range, total: 3, balance: 2, buckets: [{ date: '2026-07-26', usageKwh: 3 }]
+    });
+    assert.equal(chart.series.length, count);
+    assert.equal(chart.series.filter(Boolean).length, 1);
+    assert.equal(chart.series[0], null);
+    assert.deepEqual(chart.series[kind === 'weekly' ? 6 : 25], [3, 0]);
+  }
+});
+
+test('report images use private expiring URLs and reports still send as text without a public origin', () => {
+  const env = { RAILWAY_PUBLIC_DOMAIN: 'example.test', REPORT_CHART_SECRET: 'chart-test-secret' };
+  const range = getPreviousDayRange(new Date('2026-07-30T02:00:00Z'));
+  const chart = createReportChart('daily', { range, total: 0.1, buckets: [{ hour: 0, kwh: 0.1 }] });
+  const now = Date.parse('2026-07-30T02:00:00Z');
+  const url = new URL(buildReportChartUrl(chart, env, now));
+  const token = url.pathname.split('/').at(-1).replace(/\.png$/, '');
+  assert.equal(url.origin, 'https://example.test');
+  assert.equal(url.pathname.includes(chart.from), false);
+  assert.deepEqual(readReportChart(token, env, now).series, chart.series);
+  assert.equal(readReportChart(token, env, now + 90 * 86_400_000), null);
+  const replaced = (token[0] === 'A' ? 'B' : 'A') + token.slice(1);
+  assert.equal(readReportChart(replaced, env, now), null);
+  assert.equal(readReportChart(token, { REPORT_CHART_SECRET: 'different' }, now), null);
+  const report = { chart, message: '今日用电摘要' };
+  assert.match(reportMessageWithChart(report, env), /^!\[分时用电图表\]\(https:\/\/example\.test\/api\/report-charts\//);
+  assert.match(reportMessageWithChart(report, env), /\[打开用电图表\]/);
+  assert.equal(reportMessageWithChart(report, {}), report.message);
 });
 
 function makeSummary(start, end) {

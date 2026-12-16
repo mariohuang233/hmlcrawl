@@ -18,6 +18,7 @@ const {
   deliverReport
 } = require('./reportNotificationService');
 const { getDelivery } = require('./reportDeliveryService');
+const { createReportChart, reportMessageWithChart } = require('./reportChart');
 const { getDevicePeriodBreakdown } = require('./deviceEnergyAnalytics');
 const xiaomiEnergySync = require('./xiaomiEnergySync');
 
@@ -373,7 +374,10 @@ function generateReportMessage(data) {
 
   return {
     title: `📊 用电日报 · ${dateStr}`,
-    message: message
+    message,
+    chart: createReportChart('daily', {
+      range: data.reportRange, total: data.todayUsage, balance: data.remainingKwh, buckets: data.todayHourlyUsage
+    })
   };
 }
 
@@ -597,7 +601,7 @@ async function testReport(useMockData = true) {
   crawlerLogger.info(`测试报告标题: ${report.title}`);
   crawlerLogger.info(`测试报告内容:\n${report.message}`);
 
-  const sent = await sendServerChan(report.title, report.message);
+  const sent = await sendServerChan(report.title, reportMessageWithChart(report));
 
   if (sent) {
     crawlerLogger.info(`测试报告发送成功`);

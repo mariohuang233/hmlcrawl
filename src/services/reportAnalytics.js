@@ -171,13 +171,15 @@ async function calculatePeriodSummary(meterId, range) {
     uncertainKwh += Number(bucket.uncertain_kwh || 0);
     maxGapMinutes = Math.max(maxGapMinutes, Number(bucket.max_gap_minutes || 0));
 
-    const existingDay = dailyMap.get(bucket.key) || { usageKwh: 0, estimatedKwh: 0 };
+    const count = Number(bucket.valid_interval_count || 0) + Number(bucket.estimated_interval_count || 0);
+    const existingDay = dailyMap.get(bucket.key) || { usageKwh: 0, estimatedKwh: 0, count: 0 };
     existingDay.usageKwh += used;
     existingDay.estimatedKwh += estimated;
+    existingDay.count += count;
     dailyMap.set(bucket.key, existingDay);
     hourlyUsage[bucket.hour].kwh += used;
     hourlyUsage[bucket.hour].estimatedKwh = Number(hourlyUsage[bucket.hour].estimatedKwh || 0) + estimated;
-    hourlyUsage[bucket.hour].count += Number(bucket.valid_interval_count || 0) + Number(bucket.estimated_interval_count || 0);
+    hourlyUsage[bucket.hour].count += count;
   });
 
   const expectedMinutes = expectedIntervalMinutes();
@@ -190,7 +192,8 @@ async function calculatePeriodSummary(meterId, range) {
     .map(([date, values]) => ({
       date,
       usageKwh: Math.round(values.usageKwh * 100) / 100,
-      estimatedKwh: Math.round(values.estimatedKwh * 100) / 100
+      estimatedKwh: Math.round(values.estimatedKwh * 100) / 100,
+      count: values.count
     }))
     .sort((a, b) => a.date.localeCompare(b.date));
 

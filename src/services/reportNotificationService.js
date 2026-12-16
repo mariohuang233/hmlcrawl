@@ -1,5 +1,6 @@
 const { getServerChanRecipients, sendServerChan, sendServerChanToRecipient } = require('../utils/alerter');
 const { crawlerLogger } = require('../utils/logger');
+const { reportMessageWithChart } = require('./reportChart');
 const {
   acquireDelivery,
   markDeliverySent,
@@ -87,7 +88,9 @@ async function deliverReport({
     meterId,
     periodKey,
     recipient,
-    buildReport: () => reportPromise ??= Promise.resolve().then(buildReport)
+    buildReport: () => reportPromise ??= Promise.resolve().then(buildReport).then(report => ({
+      ...report, message: reportMessageWithChart(report)
+    }))
   })));
 
   return results.find(result => result.sent)

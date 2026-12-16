@@ -12,6 +12,7 @@ const {
 } = require('./reportAnalytics');
 const { ReportDataError, deliverReport } = require('./reportNotificationService');
 const { getDelivery } = require('./reportDeliveryService');
+const { createReportChart } = require('./reportChart');
 const { getDevicePeriodBreakdown } = require('./deviceEnergyAnalytics');
 const xiaomiEnergySync = require('./xiaomiEnergySync');
 
@@ -249,6 +250,9 @@ function buildWeeklyMessage(current, previous) {
 
   return {
     title: `📊 用电周报｜${period}`,
+    chart: createReportChart('weekly', {
+      range: current, total: current.totalUsage, balance: current.remainingKwh, buckets: current.dailyUsage
+    }),
     message: [
       `本周共用电 ${formatKwh(current.totalUsage)} 度，日均 ${formatKwh(estimate.dailyAverage)} 度，`,
       `${comparison.sentence}。`,
@@ -337,7 +341,10 @@ function buildMonthlyMessage(current, previous) {
 
   return {
     title: `🗓️ ${monthParts.year}年${monthParts.month + 1}月用电月报`,
-    message: lines.join('\n')
+    message: lines.join('\n'),
+    chart: createReportChart('monthly', {
+      range: current, total: current.totalUsage, balance: current.remainingKwh, buckets: current.dailyUsage
+    })
   };
 }
 
