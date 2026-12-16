@@ -8,6 +8,8 @@ const crawler = require('../crawler/crawler');
 const Format = require('../utils/crawler-format');
 const dailyReport = require('../services/dailyReport');
 const summaryReport = require('../services/summaryReport');
+const { readReportChart } = require('../services/reportChart');
+const { renderReportChart } = require('../services/renderReportChart');
 const batteryAlertService = require('../services/batteryAlertService');
 const dataEvents = require('../services/dataEvents');
 const electricityAssistant = require('../services/electricityAssistant');
@@ -1873,6 +1875,19 @@ router.post('/report/batch', apiAuth, async (req, res) => {
 });
 
 // ============ 每日报告调试端点 ============
+
+router.get('/report-charts/:token.png', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const chart = readReportChart(req.params.token);
+  if (!chart) return res.sendStatus(404);
+  try {
+    const png = renderReportChart(chart);
+    return res.set('Cross-Origin-Resource-Policy', 'cross-origin').type('png').send(png);
+  } catch {
+    logger.warn('用电报告图表渲染失败');
+    return res.sendStatus(503);
+  }
+});
 
 // 获取通知服务状态
 router.get('/daily-report/status', async (req, res) => {

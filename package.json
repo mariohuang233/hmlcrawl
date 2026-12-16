@@ -26,6 +26,7 @@
     "pm2:status": "pm2 status"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^0.1.100",
     "compression": "^1.8.1",
     "cors": "^2.8.5",
     "dotenv": "^16.3.1",

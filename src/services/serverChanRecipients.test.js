@@ -50,7 +50,10 @@ function mockServerChan(t, extra = 'different') {
     const request = new EventEmitter();
     request.end = body => {
       const { title, desp } = JSON.parse(body);
-      calls.push({ recipient, title, hasAuthorizationLink: desp.includes('/history-probe/access/') });
+      calls.push({
+        recipient, title, hasAuthorizationLink: desp.includes('/history-probe/access/'),
+        chartUrl: desp.match(/!\[[^\]]+\]\((https:\/\/[^)]+)\)/)?.[1]
+      });
       const failed = failures[recipient] > 0;
       if (failed) failures[recipient] -= 1;
       queueMicrotask(() => {
@@ -139,13 +142,23 @@ for (const [extra, recipients] of [
   });
 }
 
-test('retries a transient failure only for the recipient that failed', async t => {
+test('retries only the failed recipient and delivers the same chart to both', async t => {
   const { calls, failures } = mockServerChan(t);
+  setEnv(t, 'PUBLIC_BASE_URL', 'https://dashboard.example.com');
+  setEnv(t, 'REPORT_CHART_SECRET', randomUUID());
   mockDeliveryState(t);
   failures.extra = 1;
 
-  assert.equal((await deliverReport(dailyReport())).sent, true);
+  const daily = dailyReport();
+  const buildReport = daily.buildReport;
+  daily.buildReport = async () => ({
+    ...await buildReport(),
+    chart: { kind: 'daily', from: '2026-12-10', to: '2026-12-10', total: 1, balance: null, series: [[1, 0]] }
+  });
+  assert.equal((await deliverReport(daily)).sent, true);
   assert.deepEqual(calls.map(call => call.recipient).sort(), ['extra', 'extra', 'primary']);
+  assert.match(calls[0].chartUrl, /^https:\/\/dashboard\.example\.com\/api\/report-charts\/.+\.png$/);
+  assert.ok(calls.every(call => call.chartUrl === calls[0].chartUrl));
   assert.equal((await deliverReport(dailyReport())).status, 'duplicate_or_locked');
   assert.equal(calls.length, 3);
 });

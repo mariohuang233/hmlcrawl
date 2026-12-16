@@ -10,6 +10,7 @@ require('dotenv').config({ path: process.env.LOCAL_ENV_PATH || '.env.local' });
 const logger = require('./src/utils/logger');
 const crawler = require('./src/crawler/crawler');
 const apiRoutes = require('./src/api/routes');
+const { CHART_PATH } = require('./src/services/reportChart');
 const dailyReport = require('./src/services/dailyReport');
 const summaryReport = require('./src/services/summaryReport');
 const xiaomiEnergySync = require('./src/services/xiaomiEnergySync');
@@ -51,7 +52,7 @@ app.use(morgan('combined', {
   skip: req => {
     const url = String(req.originalUrl || '');
     return url.startsWith('/assets/') || url === '/health' || url === '/ping' ||
-      url.startsWith('/api/webhook/') || url.startsWith('/api/xiaomi/history-probe');
+      url.startsWith('/api/webhook/') || url.startsWith('/api/xiaomi/history-probe') || url.startsWith(CHART_PATH);
   },
   stream: { write: message => logger.info(message.trim()) }
 }));
